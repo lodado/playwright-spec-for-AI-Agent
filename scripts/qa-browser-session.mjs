@@ -240,27 +240,33 @@ export async function launchAuthenticatedBrowser({
   sessionCookies = [],
   temporaryProfile = false,
 } = {}) {
+  // A profile that knows no login, for a page that needs none: the operator's
+  // session has no business on a public page.
   const profile = temporaryProfile
-    ? createTemporaryProfile()
+    ? createTemporaryFolder("qa-public-profile-")
     : { dir: assertPrivateProfileDir(root), remove: () => {} };
+  // Playwright's own folder for the raw trace outlives an interrupted run, and
+  // the trace shows signed-in pages.
+  const traces = evidenceDir ? createTemporaryFolder("qa-trace-") : null;
+  const removeFolders = () => {
+    profile.remove();
+    traces?.remove();
+  };
   try {
-    return await launchIntoProfile(profile, {
+    return await launchIntoProfile(profile.dir, {
       recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+      tracesDir: traces?.dir, removeFolders,
     });
   } catch (error) {
-    profile.remove();
+    removeFolders();
     throw error;
   }
 }
 
-/**
- * A profile that knows no login, for a page that needs none: the operator's
- * session has no business on a public page. It goes away with the browser, and
- * with the process when that ends first.
- */
-function createTemporaryProfile() {
+/** A folder that goes away with the browser, and with the process when that ends first. */
+function createTemporaryFolder(prefix) {
   // mkdtemp creates the directory owner-only.
-  const dir = mkdtempSync(join(tmpdir(), "qa-public-profile-"));
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   const remove = () => {
     process.removeListener("exit", remove);
     // Chromium can still be writing its last files for a moment after it closed.
@@ -270,8 +276,9 @@ function createTemporaryProfile() {
   return { dir, remove };
 }
 
-async function launchIntoProfile(profile, {
+async function launchIntoProfile(profileDir, {
   recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+  tracesDir, removeFolders,
 }) {
   const chromium = await chromiumFactory();
   const port = await findFreePort();
@@ -287,8 +294,9 @@ async function launchIntoProfile(profile, {
     violations: [],
   };
 
-  const context = await chromium.launchPersistentContext(profile.dir, {
+  const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
+    ...(tracesDir ? { tracesDir } : {}),
     // The CDP endpoint is loopback-only but UNAUTHENTICATED for as long as the
     // agent runs: any process running as this user can attach and drive the
     // authenticated session. Chromium and Playwright offer no authentication
@@ -302,21 +310,18 @@ async function launchIntoProfile(profile, {
     ...(evidence.harPath ? { recordHar: { path: evidence.harPath } } : {}),
   });
 
-  if (sessionCookies.length > 0) {
-    try {
-      await context.addCookies(sessionCookies);
-    } catch (error) {
-      await context.close().catch(() => {});
-      throw error;
+  try {
+    if (sessionCookies.length > 0) await context.addCookies(sessionCookies);
+    if (allowedOrigins.length > 0 || blockMutations) {
+      await installRequestGuards(context, {
+        allowedOrigins,
+        blockMutations,
+        violations: evidence.violations,
+      });
     }
-  }
-
-  if (allowedOrigins.length > 0 || blockMutations) {
-    await installRequestGuards(context, {
-      allowedOrigins,
-      blockMutations,
-      violations: evidence.violations,
-    });
+  } catch (error) {
+    await context.close().catch(() => {});
+    throw error;
   }
 
   if (evidenceDir) {
@@ -370,7 +375,7 @@ async function launchIntoProfile(profile, {
         detail: describe(error),
       });
     }
-    profile.remove();
+    removeFolders();
     if (video) {
       try {
         const produced = await video.path();

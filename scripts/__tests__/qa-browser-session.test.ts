@@ -65,6 +65,7 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
     closed: number;
     cookiesAdded: any[][];
     addCookiesError?: Error;
+    routeError?: Error;
   } = { tracingStopped: [], closed: 0, cookiesAdded: [] };
   const context = {
     pages: () => [page],
@@ -76,6 +77,7 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
       },
     },
     async route(_pattern: string, handler: (route: any) => Promise<void>) {
+      if (calls.routeError) throw calls.routeError;
       calls.routeHandler = handler;
     },
     async close() {
@@ -258,6 +260,17 @@ describe("runner-owned evidence", () => {
     expect(calls.closed).toBe(1);
   });
 
+  it("closes the browser when its request guards cannot be installed", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { calls, chromium } = fakeChromium(fakePage({}));
+    calls.routeError = new Error("no guards");
+
+    await expect(launchAuthenticatedBrowser({ root, chromiumFactory: chromium, blockMutations: true }))
+      .rejects.toThrow("no guards");
+    expect(calls.closed).toBe(1);
+  });
+
   it("opens a temporary profile without any login, owner-only, and removes it on close", async () => {
     const root = makeRoot();
     const { session, calls } = await launch(root, { session: { temporaryProfile: true } });
@@ -282,6 +295,36 @@ describe("runner-owned evidence", () => {
       .rejects.toThrow("no browser");
     expect(profileDir).not.toBe("");
     expect(existsSync(profileDir)).toBe(false);
+  });
+
+  describe("the raw trace, which holds signed-in pages until it is saved", () => {
+    async function launchWithTrace() {
+      const root = makeRoot();
+      ensurePrivateProfileDir(root);
+      const evidenceDir = join(root, "evidence");
+      const { session, calls } = await launch(root, { session: { evidenceDir } });
+      return { session, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
+    }
+
+    it("is kept owner-only, apart from the evidence, and removed on close", async () => {
+      const { session, evidenceDir, tracesDir } = await launchWithTrace();
+
+      expect(tracesDir.startsWith(evidenceDir)).toBe(false);
+      expect(statSync(tracesDir).mode & 0o077).toBe(0);
+      await session.close();
+      expect(existsSync(tracesDir)).toBe(false);
+    });
+
+    it("is removed with the process when that ends before the session", async () => {
+      const before = new Set(process.listeners("exit"));
+      const { tracesDir } = await launchWithTrace();
+      expect(existsSync(tracesDir)).toBe(true);
+
+      for (const hook of process.listeners("exit").filter(hook => !before.has(hook))) hook(130);
+
+      expect(existsSync(tracesDir)).toBe(false);
+      expect(process.listeners("exit").filter(hook => !before.has(hook))).toEqual([]);
+    });
   });
 
   it("returns the full evidence summary from close()", async () => {
