@@ -421,7 +421,8 @@ describe("runner-owned evidence", () => {
 
     const allowed = fakeRoute("https://staging.acmecorp.com/dashboard");
     await calls.routeHandler!(allowed);
-    const offOrigin = fakeRoute("https://evil.example.net/steal");
+    // A sign-in redirect carries its code in the query, and the record is read by many.
+    const offOrigin = fakeRoute("https://user:pw@evil.example.net/steal?code=one-time#state");
     await calls.routeHandler!(offOrigin);
     const subresource = fakeRoute("https://cdn.example.net/app.js", "GET", {
       navigation: false,

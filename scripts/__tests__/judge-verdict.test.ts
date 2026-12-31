@@ -308,7 +308,7 @@ describe("HAR violation analysis", () => {
           entries: [
             {
               _resourceType: "document",
-              request: { method: "GET", url: "https://evil.example.net/page" },
+              request: { method: "GET", url: "https://evil.example.net/page?code=one-time" },
             },
           ],
         },

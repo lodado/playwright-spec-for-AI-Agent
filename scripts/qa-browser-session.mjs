@@ -26,6 +26,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
+import { reportableUrl } from "./judge-verdict.mjs";
 import { captureSettledEvidence } from "./qa-evidence.mjs";
 
 export const SESSION_PROFILE_DIR = join(".private", "qa-browser-profile");
@@ -176,7 +177,7 @@ async function installRequestGuards(
         isMainFrameNavigation(request) &&
         !allowed.has(new URL(url).origin)
       ) {
-        violations.push({ kind: "off-origin-navigation", detail: url });
+        violations.push({ kind: "off-origin-navigation", detail: reportableUrl(url) });
         await route.abort("blockedbyclient");
         return;
       }

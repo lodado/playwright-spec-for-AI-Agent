@@ -356,6 +356,22 @@ function dedupeViolations(violations = []) {
 }
 
 /**
+ * An address that may go into a report. A login redirect carries its one-time
+ * code or token in the query or fragment, and a violation ends up in Slack and
+ * GitHub issues.
+ *
+ * @param {string} address
+ */
+export function reportableUrl(address) {
+  const url = new URL(address);
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
+
+/**
  * Post-run HAR inspection — the only guard available with a blocking adapter,
  * whose spawnSync freezes the event loop so no live `context.route` handler can
  * run. `allowedOrigins` is the staging origin set; with none configured there is
@@ -391,7 +407,7 @@ export function analyzeHarViolations(
     const isDocument = entry?._resourceType === "document";
 
     if (allowed.size > 0 && isDocument && !allowed.has(parsed.origin)) {
-      violations.push({ kind: "off-origin-navigation", detail: url });
+      violations.push({ kind: "off-origin-navigation", detail: reportableUrl(url) });
       continue;
     }
     if (
