@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeUtil from "node:util";
-import { EXIT_ENVIRONMENT, EXIT_OK, EXIT_USAGE } from "../scripts/errors.mjs";
+import { EXIT_ENVIRONMENT, EXIT_OK, EXIT_USAGE, SIGNAL_EXIT_CODES } from "../scripts/errors.mjs";
 import { printProjectConfigHelp } from "../scripts/hermes-qa-project-config.mjs";
+import { runStageProcess } from "../scripts/stage-process.mjs";
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPTS_DIR = join(PACKAGE_ROOT, "scripts");
@@ -341,12 +341,10 @@ Config: playwright-spec-for-ai-agent.config.mjs in your project root
   printProjectConfigHelp();
 }
 
-function printCommandHelp(name) {
+async function printCommandHelp(name) {
   const entry = COMMANDS[name];
-  if (!entry.flags) {
-    runScript(entry.script, ["--help"]);
-    return;
-  }
+  // Ends this process with the script's own exit code.
+  if (!entry.flags) await runScript(entry.script, ["--help"]);
   console.log(`Usage: npx playwright-spec-for-ai-agent ${name} [options]
 
   ${entry.summary}
@@ -474,7 +472,7 @@ function loadEnvFile(args) {
   }
 }
 
-function runScript(scriptName, args) {
+async function runScript(scriptName, args) {
   const scriptPath = join(SCRIPTS_DIR, scriptName);
   if (!existsSync(scriptPath)) {
     console.error(`Command implementation is missing: ${scriptPath}`);
@@ -482,12 +480,9 @@ function runScript(scriptName, args) {
     process.exit(EXIT_ENVIRONMENT);
   }
 
-  const result = spawnSync(process.execPath, [scriptPath, ...args], {
-    stdio: "inherit",
-    env: process.env,
-    cwd: process.cwd(),
-  });
+  const result = await runStageProcess([scriptPath, ...args]);
 
+  if (result.stoppedBy) process.exit(SIGNAL_EXIT_CODES[result.stoppedBy]);
   if (result.error) {
     console.error(`Could not start ${scriptName}: ${result.error.message}`);
     process.exit(EXIT_ENVIRONMENT);
@@ -524,7 +519,7 @@ function planInvocation(args) {
   return { kind: "run", command, args: rest };
 }
 
-function main() {
+async function main() {
   const argv = normalizeFlags(process.argv.slice(2));
   loadEnvFile(argv);
   const invocation = planInvocation(argv.filter(arg => !arg.startsWith(ENV_FILE_PREFIX)));
@@ -537,7 +532,7 @@ function main() {
     printHelp();
     process.exit(EXIT_OK);
   }
-  if (invocation.kind === "command-help") printCommandHelp(invocation.command);
+  if (invocation.kind === "command-help") await printCommandHelp(invocation.command);
   if (invocation.kind === "unknown") {
     console.error(`Unknown command: ${invocation.command}\n`);
     if (invocation.suggestion) console.error(`Did you mean "${invocation.suggestion}"?\n`);
@@ -545,7 +540,7 @@ function main() {
     process.exit(EXIT_USAGE);
   }
 
-  runScript(COMMANDS[invocation.command].script, invocation.args);
+  await runScript(COMMANDS[invocation.command].script, invocation.args);
 }
 
-main();
+await main();

@@ -367,6 +367,26 @@ describe("deploy gate", () => {
     expect(down.stages()).toContain("run-hermes-page-judge.mjs");
   });
 
+  it.each([
+    ["broke before a verdict", 3, true],
+    ["passed", 0, false],
+  ])("judges build 43 the next night when the judge of the first night %s: %s", async (_case, judgeExit, judgedAgain) => {
+    versionConfig();
+    writeSpec("dashboard");
+    const specDocHash = writeSpecDoc("dashboard", "Then: the badge says Pro");
+    // The pass of an earlier build, which a judge that breaks leaves in place.
+    writeJudgment("dashboard", { status: "pass", checks: [], specHash: SPEC_HASH, specDocHash });
+    const night = async (codes: Record<string, number>) => {
+      resetProjectConfigForTests();
+      const spawned = recorder(codes);
+      await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn, fetch: versionFetch("build-43") });
+      return spawned.stages().includes("run-hermes-page-judge.mjs");
+    };
+
+    expect(await night({ "run-hermes-page-judge.mjs": judgeExit })).toBe(true);
+    expect(await night({})).toBe(judgedAgain);
+  });
+
   it("reads the build id out of common version payload shapes", () => {
     expect(extractBuildId('{"buildId":"a1"}')).toBe("a1");
     expect(extractBuildId('{"version":"1.2.3"}')).toBe("1.2.3");

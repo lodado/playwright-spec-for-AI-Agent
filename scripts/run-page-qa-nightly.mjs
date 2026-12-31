@@ -32,7 +32,6 @@
  *   --skip-abstract-ai   never write a spec document, even when the page has none
  *   --skip-review        alias of --review-on=never
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,9 +53,11 @@ import {
   EXIT_OK,
   EXIT_USAGE,
   EXIT_VERDICT_FAIL,
+  interruptedBy,
   runMain,
   UsageError,
 } from "./errors.mjs";
+import { runStageProcess } from "./stage-process.mjs";
 
 const STAGE_SCRIPTS = {
   spec: "extract-page-e2e-spec.mjs",
@@ -208,20 +209,19 @@ function resolveTargetPath(argv, page, { multi }) {
   });
 }
 
-function spawnStage(script, args) {
-  const result = spawnSync(process.execPath, [join(getPackageScriptsDir(), script), ...args], {
-    stdio: "inherit",
-    env: process.env,
-  });
+async function spawnStage(script, args) {
+  const result = await runStageProcess([join(getPackageScriptsDir(), script), ...args]);
+  // Ends the whole run: the pages and stages after this one were stopped too.
+  if (result.stoppedBy) throw interruptedBy(result.stoppedBy, "nightly");
   // A stage that never reported a status (spawn error, signal) is an
   // infrastructure failure, never a verdict.
   if (result.error || result.signal) return EXIT_ENVIRONMENT;
   return result.status ?? EXIT_ENVIRONMENT;
 }
 
-function runStage(ctx, page, stage, args) {
+async function runStage(ctx, page, stage, args) {
   const startedAt = ctx.now();
-  const exitCode = ctx.spawn(STAGE_SCRIPTS[stage], args);
+  const exitCode = await ctx.spawn(STAGE_SCRIPTS[stage], args);
   ctx.stages.push({
     page,
     stage,
@@ -336,10 +336,8 @@ async function deployGate(page, paths, specHash, ctx) {
       judgment.specDocHash === readSpecDocHash(page)
   );
 
-  const skip = unchanged && !ctx.options.forceJudge;
-  recordDeployEvent(paths, page, { buildId, specHash, judgeSkipped: skip });
-
-  if (!skip) return { skip: false, reason: "" };
+  if (!unchanged || ctx.options.forceJudge) return { skip: false, reason: "", deploy: { buildId, specHash } };
+  recordDeployEvent(paths, page, { buildId, specHash, judgeSkipped: true });
   return {
     skip: true,
     reason: `staging build ${buildId} already passed with this spec (--force-judge to re-judge)`,
@@ -367,7 +365,7 @@ async function runPage(page, ctx) {
   const pageArgs = [`--page=${page}`, ...ctx.rest];
   const codes = [];
 
-  const specExit = runStage(ctx, page, "spec", pageArgs);
+  const specExit = await runStage(ctx, page, "spec", pageArgs);
   // Nothing downstream can be trusted once the spec did not build.
   if (specExit !== 0) return specExit;
 
@@ -390,7 +388,7 @@ async function runPage(page, ctx) {
         `[nightly] ${page} has no spec document; writing one now. Nobody has reviewed it: read and commit ${resolveSpecDocPath(page)}.`
       );
     }
-    codes.push(runStage(ctx, page, "abstract-ai", pageArgs));
+    codes.push(await runStage(ctx, page, "abstract-ai", pageArgs));
   }
 
   const gate = await deployGate(page, paths, specHash, ctx);
@@ -399,8 +397,13 @@ async function runPage(page, ctx) {
     skipStage(ctx, page, "review", gate.reason);
   } else {
     const judgeArgs = [`--page=${page}`, `--target-path=${targetPath}`, ...ctx.rest];
-    const judgeExit = runStage(ctx, page, "judge", judgeArgs);
+    const judgeExit = await runStage(ctx, page, "judge", judgeArgs);
     codes.push(judgeExit);
+    // Only a verdict says something about the build. Recorded before the judge
+    // ran, a build whose judge broke would count as judged the next night.
+    if (gate.deploy && (judgeExit === EXIT_OK || judgeExit === EXIT_VERDICT_FAIL)) {
+      recordDeployEvent(paths, page, { ...gate.deploy, judgeSkipped: false });
+    }
 
     // Exit 1 is a verdict, not a broken run: the judge worked and the page
     // failed. Treating it as a crash skipped the review stage on exactly the
@@ -412,7 +415,7 @@ async function runPage(page, ctx) {
     } else {
       const judgment = readJsonArtifact(paths.hermesJudgmentJson, "judgment");
       if (needsReview(judgment, ctx.options.reviewOn)) {
-        codes.push(runStage(ctx, page, "review", judgeArgs));
+        codes.push(await runStage(ctx, page, "review", judgeArgs));
       } else {
         skipStage(
           ctx,
@@ -426,7 +429,7 @@ async function runPage(page, ctx) {
 
   if (ctx.options.withSlack) {
     codes.push(
-      runStage(ctx, page, "slack", [
+      await runStage(ctx, page, "slack", [
         `--page=${page}`,
         `--target-path=${targetPath}`,
         ...ctx.rest,
@@ -435,7 +438,7 @@ async function runPage(page, ctx) {
   }
 
   if (ctx.options.withIssues) {
-    codes.push(runStage(ctx, page, "issues", [`--page=${page}`, ...ctx.rest]));
+    codes.push(await runStage(ctx, page, "issues", [`--page=${page}`, ...ctx.rest]));
   }
 
   return worstExitCode(codes);
@@ -463,7 +466,7 @@ export function formatStageTable(stages) {
 
 /**
  * @param {string[]} argv
- * @param {{ spawn?: (script: string, args: string[]) => number,
+ * @param {{ spawn?: (script: string, args: string[]) => number | Promise<number>,
  *           fetch?: typeof globalThis.fetch, now?: () => number }} [overrides]
  * @returns {Promise<number>} process exit code
  */
