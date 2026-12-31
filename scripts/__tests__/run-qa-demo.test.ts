@@ -1,13 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseSpecDirectory } from "../spec-annotation-reader.mjs";
 import {
   loadProjectConfig,
   resetProjectConfigForTests,
 } from "../hermes-qa-project-config.mjs";
-import { parseDemoArgs, startDemoServer } from "../run-qa-demo.mjs";
+import { parseDemoArgs, startDemoServer, writeDemoProject } from "../run-qa-demo.mjs";
 import { specDirIo } from "./test-node-io.mjs";
 
 const DEMO_DIR = resolve(
@@ -77,6 +78,21 @@ describe("demo app", () => {
       await server.close();
     }
     await expect(fetch(`${server.url}/dashboard`)).rejects.toThrow();
+  });
+});
+
+describe("the demo's throwaway project", () => {
+  it("holds its own copy of the spec, so the spec document is not written into the installed package", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "qa-demo-test-"));
+    try {
+      const configPath = writeDemoProject(outDir, "http://127.0.0.1:1");
+      const { default: config } = await import(pathToFileURL(configPath).href);
+
+      expect(config.paths.specDir).toBe(join(outDir, "e2e"));
+      expect(readdirSync(config.paths.specDir)).toEqual(["demo.spec.ts"]);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
   });
 });
 

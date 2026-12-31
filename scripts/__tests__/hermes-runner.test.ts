@@ -195,6 +195,19 @@ describe("extractJsonFromHermesOutput", () => {
     ).toEqual(inner);
   });
 
+  // Seen from a real `claude -p` run: a correct judgment behind one sentence.
+  it("finds the JSON an envelope result has behind a sentence", () => {
+    const inner = { status: "fail", summary: 'shows "—" {no score}', checks: [{ item: "score" }] };
+    const wrapped = JSON.stringify({
+      type: "result",
+      subtype: "success",
+      result: `The score still shows "—", so I report a failure.\n\n${JSON.stringify(inner)}`,
+    });
+    expect(
+      extractJsonFromHermesOutput(wrapped, { requiredKeys: ["status"] }),
+    ).toEqual(inner);
+  });
+
   it("prefers the final-response verdict over an HTTP status dumped on stderr", () => {
     const stdout = [
       "🎯 FINAL RESPONSE:",

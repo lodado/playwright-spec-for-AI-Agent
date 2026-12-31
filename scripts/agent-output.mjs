@@ -117,6 +117,24 @@ function collectCandidates(surface) {
   return found.sort((a, b) => b.index - a.index).map(entry => entry.text);
 }
 
+/**
+ * The objects a candidate may stand for: itself or what its envelope holds,
+ * and then any object inside an envelope's text answer. A model that writes a
+ * sentence before its JSON still gave an answer.
+ */
+function* answersIn(candidate) {
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return;
+  }
+  yield unwrapAgentEnvelope(parsed);
+  if (typeof parsed?.result === "string") {
+    for (const inner of collectCandidates(parsed.result)) yield* answersIn(inner);
+  }
+}
+
 function matchesRequiredKeys(parsed, keys) {
   return keys.every(key => key in parsed);
 }
@@ -165,13 +183,7 @@ export function extractAgentJson(
   ].filter((surface, index, all) => surface && all.indexOf(surface) === index);
 
   for (const surface of surfaces) {
-    for (const candidate of collectCandidates(surface)) {
-      let parsed;
-      try {
-        parsed = unwrapAgentEnvelope(JSON.parse(candidate));
-      } catch {
-        continue;
-      }
+    for (const parsed of collectCandidates(surface).flatMap(candidate => [...answersIn(candidate)])) {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         continue;
       }
