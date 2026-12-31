@@ -100,7 +100,7 @@ export async function run(argv) {
     );
   }
   console.log(`  Spec sources hash: ${stamps.specSourcesHash}`);
-  console.log(`  (run abstract-ai --page=${page} for qa-spec-live.json + .md)`);
+  console.log(`  (run spec-doc --page=${page} to update the spec document)`);
   for (const scenarioId of scenarioIds) {
     console.log(`  - ${formatScenarioCoverageSummary(filtered, scenarioId)}`);
   }

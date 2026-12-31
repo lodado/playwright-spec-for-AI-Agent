@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGwtPromptSpec } from "../abstract-ai-payload.mjs";
+import { buildGwtPromptSpec, MAX_SOURCE_CHARS } from "../abstract-ai-payload.mjs";
 import { buildAbstractHermesQuery } from "../run-hermes-spec-abstractor.mjs";
 
 describe("buildGwtPromptSpec", () => {
@@ -119,26 +119,49 @@ describe("buildGwtPromptSpec", () => {
     });
   });
 
-  it("to withhold the playwright body so the plan describes behaviour, not implementation", () => {
-    const compact = buildGwtPromptSpec({
-      scenarios: [
-        {
-          scenarioId: "ACTIVE",
-          label: "Active",
-          sourceFile: "dash.spec.ts",
-          tests: [
-            {
-              title: "shows plan",
-              checkId: "shows-plan",
-              livePolicyAnnotation: "readonly",
-              liveRunPolicy: "executable-readonly",
-            },
-          ],
-        },
-      ],
-    });
+  const specWith = (liveRunPolicy: string, annotation: string) => ({
+    scenarios: [
+      {
+        scenarioId: "ACTIVE",
+        label: "Active",
+        sourceFile: "dash.spec.ts",
+        tests: [{ title: "shows plan", checkId: "shows-plan", livePolicyAnnotation: annotation, liveRunPolicy }],
+      },
+    ],
+  });
+  const sourceWith = (body: string) => ({
+    "dash.spec.ts": `test("shows plan", async ({ page }) => {\n${body}\n});\n`,
+  });
 
+  it("to carry the test body as reference for a title that leaves something unclear", () => {
+    const compact = buildGwtPromptSpec(
+      specWith("executable-readonly", "readonly"),
+      sourceWith('  await expect(page.getByTestId("plan")).toHaveText("Growth");')
+    );
+    expect(compact.scenarios[0].tests[0]).toEqual({
+      title: "shows plan",
+      checkId: "shows-plan",
+      qaLivePolicy: "readonly",
+      source: 'await expect(page.getByTestId("plan")).toHaveText("Growth");',
+    });
+  });
+
+  it.each([
+    ["subscription-mutation", "blocked-mutation"],
+    ["skip", "blocked-live-skip"],
+  ])("to withhold the body of a %s test, which never runs live", (annotation, liveRunPolicy) => {
+    const compact = buildGwtPromptSpec(specWith(liveRunPolicy, annotation), sourceWith("  await pay();"));
     expect(compact.scenarios[0].tests[0]).not.toHaveProperty("source");
+  });
+
+  it.each([
+    [MAX_SOURCE_CHARS, false],
+    [MAX_SOURCE_CHARS + 1, true],
+  ])("to cut a body only past the limit (%i characters: cut %s)", (length, cut) => {
+    const compact = buildGwtPromptSpec(specWith("executable-readonly", "readonly"), sourceWith("a".repeat(length)));
+    const { source } = compact.scenarios[0].tests[0] as { source: string };
+    expect(source.startsWith("a".repeat(MAX_SOURCE_CHARS))).toBe(true);
+    expect(source.includes("// … cut at")).toBe(cut);
   });
 });
 
@@ -152,11 +175,15 @@ describe("buildAbstractHermesQuery", () => {
     expect(query).toContain("Never: ...");
   });
 
-  it("to tell the agent it has no code and must not invent implementation detail", () => {
+  // Measured on 12 plans: with the code as the authority every plan dropped a
+  // claim only the title made; with the title alone the agent guessed.
+  it("to make the title the claim and the code only a reference", () => {
     const query = buildAbstractHermesQuery({ task: "abstract-qa-spec-gwt" });
 
-    expect(query).toContain("not its code");
-    expect(query).toContain("Do not invent selectors");
+    expect(query).toContain("If the title claims more than the code checks, keep the title's claim.");
+    expect(query).toContain("Use the code only to resolve what the title leaves unclear");
+    expect(query).toContain("Never mention test ids, selectors, element indexes or code.");
+    expect(query).toContain("The live policy outranks the code");
   });
 });
 

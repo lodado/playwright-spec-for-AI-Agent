@@ -262,7 +262,7 @@ describe("import graph as bin and scripts judged by the compiled Trust.allowed",
   });
 
   it("to be the layer map seeing the bin COMMANDS table as Pipeline and every relative import resolving to a module", () => {
-    expect(pipeline.size).toBe(15);
+    expect(pipeline.size).toBe(16);
     expect([...pipeline].filter((file) => !existsSync(join(repoRoot, file)))).toStrictEqual([]);
     expect(graph.unresolved).toStrictEqual([]);
   });

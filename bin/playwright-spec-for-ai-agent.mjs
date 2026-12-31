@@ -16,6 +16,22 @@ const ENV_FILE_PREFIX = "--env-file=";
  * `--help` to its stage script rather than have this file invent flag docs.
  */
 const COMMANDS = {
+  "spec-doc": {
+    script: "run-qa-spec-doc.mjs",
+    summary: "Write or update the page's spec document (spec + abstract-ai)",
+    flags: [
+      "--page",
+      "--spec-dir",
+      "--output-dir",
+      "--allow-missing-fixtures",
+      "--dry-run",
+      "--force",
+      "--on-conflict",
+      "--config",
+      "--project-root",
+      "--strict-config",
+    ],
+  },
   spec: {
     script: "extract-page-e2e-spec.mjs",
     summary: "Parse @qa-scenario specs → raw + rule-abstracted JSON",
@@ -31,12 +47,14 @@ const COMMANDS = {
   },
   "abstract-ai": {
     script: "run-hermes-spec-abstractor.mjs",
-    summary: "Agent writes Given/When/Then livePlan → qa-spec-live.json/.md",
+    summary: "Agent writes the spec document's new and changed blocks",
     flags: [
       "--page",
+      "--spec-dir",
       "--output-dir",
       "--dry-run",
       "--force",
+      "--on-conflict",
       "--config",
       "--project-root",
       "--strict-config",
@@ -218,7 +236,11 @@ const FLAG_HELP = {
     "Warn instead of failing when a @qa-fixture file does not exist",
   ],
   "--dry-run": ["--dry-run", "Write the prompt and plan, then stop before calling the agent"],
-  "--force": ["--force", "Regenerate even when the input hash is unchanged"],
+  "--force": ["--force", "Write every block again, not only new and changed ones"],
+  "--on-conflict": [
+    "--on-conflict=<keep|rewrite>",
+    "What to do with a block a person edited whose test then changed (default: stop)",
+  ],
   "--fail-on": ["--fail-on=<mode>", "fail (default) | manual_review | never — which verdict exits non-zero"],
   "--samples": ["--samples=<n>", "Run the review n times (1-9) and take a per-criterion majority"],
   "--notify": ["--notify=<mode>", "failures (default) | always | never"],
@@ -237,6 +259,7 @@ const FLAG_HELP = {
  * gate on the default instead, and report a manual_review run as green.
  */
 const VALUE_FLAGS = new Set([
+  "--on-conflict",
   "--repeat",
   "--output",
   "--adapter",

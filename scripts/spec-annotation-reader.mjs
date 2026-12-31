@@ -616,6 +616,13 @@ export function listAlwaysRunScenarios(spec) {
   );
 }
 
+/** The id of one planned check, stable across runs and across edits to its body. */
+export function checkIdentity(scenario, test) {
+  const identity = [scenario.sourceFile ?? "", scenario.scenarioId, test.checkId ?? test.title]
+    .map(value => String(value ?? ""));
+  return hashJson(identity).replace("sha256:", "chk_").slice(0, 20);
+}
+
 /** Flat checklist for Hermes browse — includes always-run scenarios regardless of plan. */
 export function buildBrowseChecklist(spec) {
   const alwaysRunIds = new Set(
@@ -626,9 +633,7 @@ export function buildBrowseChecklist(spec) {
     .filter(scenario => !scenario.liveSkip)
     .flatMap(scenario =>
       scenario.tests.map(test => {
-        const identity = [scenario.sourceFile ?? "", scenario.scenarioId, test.checkId ?? test.title]
-          .map(value => String(value ?? ""));
-        const checkId = hashJson(identity).replace("sha256:", "chk_").slice(0, 20);
+        const checkId = checkIdentity(scenario, test);
         if (ids.has(checkId)) {
           throw new UsageError(`Duplicate check identity ${JSON.stringify(checkId)} for ${JSON.stringify(test.title)}.`, {
             hint: "Give colliding tests distinct titles/check IDs or distinct source files and scenarios.",

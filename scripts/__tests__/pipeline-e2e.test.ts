@@ -169,12 +169,10 @@ test.describe("Dashboard danger zone", () => {
   );
 }
 
-/** spec -> abstract-ai -> judge, all offline. */
+/** spec-doc -> judge, all offline. */
 function runPipeline() {
-  expect(cli(["spec", `--page=${PAGE}`]).status).toBe(0);
   expect(
-    cli(["abstract-ai", `--page=${PAGE}`, "--force"], { QA_FIXTURE_DIR: fixtureDir })
-      .status
+    cli(["spec-doc", `--page=${PAGE}`], { QA_FIXTURE_DIR: fixtureDir }).status
   ).toBe(0);
   return cli(["judge", `--page=${PAGE}`, "--non-interactive"]);
 }
@@ -253,7 +251,7 @@ describe("judge -> review spec revision handshake", () => {
 
 describe("exit code taxonomy", () => {
   it("treats a missing --page as usage (2), never as a judged failure (1)", () => {
-    for (const command of ["spec", "abstract-ai", "judge", "review", "slack", "show"]) {
+    for (const command of ["spec-doc", "spec", "abstract-ai", "judge", "review", "slack", "show"]) {
       const result = cli([command]);
       expect(`${command}:${result.status}`).toBe(`${command}:2`);
     }
@@ -302,7 +300,7 @@ describe("flag forms", () => {
 });
 
 describe("artifacts a later stage reads back", () => {
-  it("to hand the abstraction agent the annotated contract, never the test body", () => {
+  it("to hand the abstraction agent each live test's body, and nothing of a blocked test", () => {
     expect(runPipeline().status).toBe(0);
 
     const query = readFileSync(
@@ -312,9 +310,10 @@ describe("artifacts a later stage reads back", () => {
 
     // The declared contract travels: titles and their @qa-live-policy.
     expect(query).toContain('"qaLivePolicy"');
-    // No implementation detail: the plan is written from behaviour, not code.
-    expect(query).not.toContain("toHaveText");
-    expect(query).not.toContain('getByTestId("cancel-btn")');
+    // The body travels as reference for the title...
+    expect(query).toContain("toHaveText");
+    // ...except for a test that never runs live.
+    expect(query).not.toContain("cancel-btn");
   });
 
   it("keeps the ledger chain intact and reports the spec hash as current", () => {

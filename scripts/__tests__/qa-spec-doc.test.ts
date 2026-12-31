@@ -1,0 +1,283 @@
+import { describe, expect, it } from "vitest";
+import {
+  applySpecDocUpdate,
+  assertSpecDocCurrent,
+  compareSpecDoc,
+  currentDocTests,
+  planSpecDocUpdate,
+  renderRunCopy,
+} from "../qa-spec-doc.mjs";
+import { parseSpecFile } from "../spec-annotation-reader.mjs";
+import { UsageError } from "../errors.mjs";
+
+const FILE = "billing.spec.ts";
+
+function source({
+  sortBody = 'await expect(page.getByTestId("row-0")).toBeVisible();',
+  exportPolicy = "safe-interaction",
+  extra = "",
+} = {}) {
+  return `// @qa-scenario: ACTIVE
+// @qa-page: billing
+test.describe("Billing page", () => {
+  // @qa-live-policy: readonly
+  test("lists invoices newest first", async ({ page }) => {
+    ${sortBody}
+  });
+  // @qa-live-policy: ${exportPolicy}
+  test("exports the invoices", async ({ page }) => {
+    await page.getByTestId("export").click();
+  });
+${extra}});
+`;
+}
+
+function testsOf(text: string) {
+  return currentDocTests({ scenarios: [parseSpecFile(FILE, text)] }, { [FILE]: text });
+}
+
+const BODY = {
+  "lists invoices newest first":
+    "Given: the billing page is open\nWhen: read the invoice dates\nThen: the newest invoice is first. mutations: 0\nNever: an older invoice is above a newer one",
+  "exports the invoices":
+    "Given: the billing page is open\nWhen: press Export\nThen: a message says the export started\nNever: no message appears",
+} as Record<string, string>;
+
+function write(markdown: string | null, tests: ReturnType<typeof testsOf>, options = {}) {
+  const update = planSpecDocUpdate(compareSpecDoc(markdown, tests), options);
+  const written = new Map(
+    update.write.map(test => [test.checkId, { body: BODY[test.title] ?? `Given: g\nWhen: w\nThen: t\nNever: n` }])
+  );
+  return { update, markdown: applySpecDocUpdate(markdown, { page: "billing", tests, update, written }) };
+}
+
+/** The document as `spec-doc` leaves it for the unmodified source. */
+function freshDoc() {
+  return write(null, testsOf(source())).markdown;
+}
+
+function blockOf(markdown: string, title: string) {
+  const start = markdown.indexOf(`### ACTIVE — ${title}`);
+  const next = markdown.indexOf("\n### ", start + 1);
+  return markdown.slice(start, next === -1 ? undefined : next + 1);
+}
+
+function titles(items: Array<{ title: string }>) {
+  return items.map(item => item.title);
+}
+
+describe("the spec document of a page that has none yet", () => {
+  it("to be written for every test, with the policy and source file a reviewer needs", () => {
+    const { update, markdown } = write(null, testsOf(source()));
+    expect(titles(update.write)).toEqual(["lists invoices newest first", "exports the invoices"]);
+    expect(blockOf(markdown, "lists invoices newest first")).toContain("Policy: readonly · Source: billing.spec.ts");
+    expect(blockOf(markdown, "lists invoices newest first")).toContain("Then: the newest invoice is first. mutations: 0");
+    expect(blockOf(markdown, "exports the invoices")).toContain("Policy: safe-interaction · Source: billing.spec.ts");
+  });
+
+  it("to be refused by the judge, naming the command that writes it", () => {
+    expect(() => assertSpecDocCurrent(null, testsOf(source()), { page: "billing", path: "e2e/billing.qa-spec.md" })).toThrow(UsageError);
+    try {
+      assertSpecDocCurrent(null, testsOf(source()), { page: "billing", path: "e2e/billing.qa-spec.md" });
+    } catch (error) {
+      expect((error as UsageError).message).toContain("e2e/billing.qa-spec.md");
+      expect((error as UsageError).hint).toContain("spec-doc --page=billing");
+    }
+  });
+});
+
+describe("the spec document after its tests are unchanged", () => {
+  it("to be current, with nothing to write", () => {
+    const { update, markdown } = write(freshDoc(), testsOf(source()));
+    expect(update).toMatchObject({ write: [], keep: [], remove: [], conflicts: [] });
+    expect(markdown).toBe(freshDoc());
+  });
+
+  it("to be current when only the indentation of a test body moved", () => {
+    const reindented = source({ sortBody: '      await expect(page.getByTestId("row-0"))\n        .toBeVisible();'.replace("\n        ", "") });
+    expect(titles(write(freshDoc(), testsOf(reindented)).update.write)).toEqual([]);
+  });
+
+  it("to be current after a person rewrites a sentence, and the sentence survives", () => {
+    const edited = freshDoc().replace("the newest invoice is first.", "the newest invoice is on top.");
+    expect(() => assertSpecDocCurrent(edited, testsOf(source()), { page: "billing", path: "x" })).not.toThrow();
+    expect(write(edited, testsOf(source())).markdown).toBe(edited);
+  });
+});
+
+describe("the spec document after one test body changes", () => {
+  const changed = () => testsOf(source({ sortBody: 'await expect(page.getByTestId("row-1")).toBeVisible();' }));
+
+  it("to be rewritten in that block only, byte for byte elsewhere", () => {
+    const before = `${freshDoc()}`;
+    const { update, markdown } = write(before, changed());
+    expect(titles(update.write)).toEqual(["lists invoices newest first"]);
+    expect(blockOf(markdown, "exports the invoices")).toBe(blockOf(before, "exports the invoices"));
+    expect(markdown).not.toBe(before);
+  });
+
+  it("to keep the notes a person wrote outside the blocks", () => {
+    const before = freshDoc().replace("## ACTIVE", "Reviewed by QA.\n\n## ACTIVE");
+    expect(write(before, changed()).markdown).toContain("Reviewed by QA.\n\n## ACTIVE");
+  });
+
+  it("to be refused by the judge, naming the changed test and not the other", () => {
+    try {
+      assertSpecDocCurrent(freshDoc(), changed(), { page: "billing", path: "x" });
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as UsageError).message).toContain("lists invoices newest first");
+      expect((error as UsageError).message).not.toContain("exports the invoices");
+    }
+  });
+});
+
+describe("a block a person edited whose test then changes", () => {
+  const edited = () => freshDoc().replace("the newest invoice is first.", "the newest invoice is on top.");
+  const changed = () => testsOf(source({ sortBody: 'await expect(page.getByTestId("row-1")).toBeVisible();' }));
+
+  it("to be a conflict that writes nothing until someone decides", () => {
+    const update = planSpecDocUpdate(compareSpecDoc(edited(), changed()), {});
+    expect(titles(update.conflicts)).toEqual(["lists invoices newest first"]);
+    expect(update.write).toEqual([]);
+  });
+
+  it("to keep the person's sentence under keep, and be current afterwards", () => {
+    const { update, markdown } = write(edited(), changed(), { onConflict: "keep" });
+    expect(titles(update.keep)).toEqual(["lists invoices newest first"]);
+    expect(markdown).toContain("the newest invoice is on top.");
+    expect(() => assertSpecDocCurrent(markdown, changed(), { page: "billing", path: "x" })).not.toThrow();
+  });
+
+  it("to still count as edited after keep, so a later change asks again", () => {
+    const kept = write(edited(), changed(), { onConflict: "keep" }).markdown;
+    const again = testsOf(source({ sortBody: 'await expect(page.getByTestId("row-2")).toBeVisible();' }));
+    expect(titles(planSpecDocUpdate(compareSpecDoc(kept, again), {}).conflicts)).toEqual(["lists invoices newest first"]);
+  });
+
+  it("to be rewritten under rewrite", () => {
+    const { markdown } = write(edited(), changed(), { onConflict: "rewrite" });
+    expect(markdown).not.toContain("the newest invoice is on top.");
+    expect(markdown).toContain("the newest invoice is first.");
+  });
+});
+
+describe("tests that are added or deleted", () => {
+  const EXTRA = `  // @qa-live-policy: readonly
+  test("shows the total", async ({ page }) => {
+    await expect(page.getByTestId("total")).toBeVisible();
+  });
+`;
+
+  it("to add only the new test's block, after its scenario's blocks", () => {
+    const before = freshDoc();
+    const { update, markdown } = write(before, testsOf(source({ extra: EXTRA })));
+    expect(titles(update.write)).toEqual(["shows the total"]);
+    expect(markdown.startsWith(before.trimEnd())).toBe(true);
+    expect(markdown.indexOf("### ACTIVE — shows the total")).toBeGreaterThan(markdown.indexOf("### ACTIVE — exports the invoices"));
+  });
+
+  it("to drop the block of a deleted test and report its title", () => {
+    const full = write(null, testsOf(source({ extra: EXTRA }))).markdown;
+    const { update, markdown } = write(full, testsOf(source()));
+    expect(titles(update.remove)).toEqual(["shows the total"]);
+    expect(markdown).not.toContain("shows the total");
+    expect(markdown.trimEnd()).toBe(freshDoc().trimEnd());
+  });
+
+  it("to ask before dropping a deleted test's block that a person edited", () => {
+    const full = write(null, testsOf(source({ extra: EXTRA }))).markdown.replace("Then: t\n", "Then: the total is 3\n");
+    const update = planSpecDocUpdate(compareSpecDoc(full, testsOf(source())), {});
+    expect(titles(update.conflicts)).toEqual(["shows the total"]);
+    expect(update.remove).toEqual([]);
+  });
+
+  it("to refuse to judge while a deleted test still has a block", () => {
+    const full = write(null, testsOf(source({ extra: EXTRA }))).markdown;
+    expect(() => assertSpecDocCurrent(full, testsOf(source()), { page: "billing", path: "x" })).toThrow(/shows the total/);
+  });
+});
+
+describe("a document a person broke", () => {
+  const refuse = (markdown: string) => () => assertSpecDocCurrent(markdown, testsOf(source()), { page: "billing", path: "x" });
+
+  // The policy decides what the agent may do on staging, so only the test's
+  // own annotation may set it.
+  it("to be refused when its policy differs from the test's annotation", () => {
+    expect(refuse(freshDoc().replace("Policy: readonly", "Policy: safe-interaction"))).toThrow(/@qa-live-policy.*readonly|readonly.*@qa-live-policy/s);
+  });
+
+  it.each(["Given", "When", "Then", "Never"])("to be refused when a block loses its %s line", name => {
+    const doc = freshDoc();
+    const block = blockOf(doc, "exports the invoices");
+    const broken = block.split("\n").filter(line => !line.startsWith(`${name}:`)).join("\n");
+    expect(refuse(doc.replace(block, broken))).toThrow(new RegExp(`exports the invoices.*${name}`, "is"));
+  });
+
+  it("to be refused when a block's title no longer names its test", () => {
+    expect(refuse(freshDoc().replace("### ACTIVE — exports the invoices", "### ACTIVE — exports everything"))).toThrow(/exports the invoices/);
+  });
+
+  it("to be refused when a block appears twice", () => {
+    const doc = freshDoc();
+    expect(refuse(`${doc}\n${blockOf(doc, "exports the invoices")}`)).toThrow(/twice/);
+  });
+
+  it("to be refused when a block lost the comment that ties it to its test", () => {
+    expect(refuse(freshDoc().replace(/<!-- qa-spec .*? -->\n/, ""))).toThrow(/qa-spec/);
+  });
+});
+
+describe("a block the agent failed to write", () => {
+  it("to be judged as it stands but written again on the next run", () => {
+    const tests = testsOf(source());
+    const update = planSpecDocUpdate(compareSpecDoc(null, tests), {});
+    const written = new Map(tests.map((test, index) => [test.checkId, { body: "Given: a\nWhen: b\nThen: c\nNever: d", placeholder: index === 0 }]));
+    const markdown = applySpecDocUpdate(null, { page: "billing", tests, update, written });
+    expect(() => assertSpecDocCurrent(markdown, tests, { page: "billing", path: "x" })).not.toThrow();
+    expect(titles(planSpecDocUpdate(compareSpecDoc(markdown, tests), {}).write)).toEqual(["lists invoices newest first"]);
+  });
+});
+
+describe("--force", () => {
+  it("to rewrite every untouched block and still ask about an edited one", () => {
+    const edited = freshDoc().replace("the newest invoice is first.", "the newest invoice is on top.");
+    const update = planSpecDocUpdate(compareSpecDoc(edited, testsOf(source())), { force: true });
+    expect(titles(update.write)).toEqual(["exports the invoices"]);
+    expect(titles(update.conflicts)).toEqual(["lists invoices newest first"]);
+    expect(titles(planSpecDocUpdate(compareSpecDoc(freshDoc(), testsOf(source())), { force: true }).write)).toEqual([
+      "lists invoices newest first",
+      "exports the invoices",
+    ]);
+  });
+});
+
+describe("the copy an agent reads", () => {
+  it("to carry the sentences without the bookkeeping comments", () => {
+    const copy = renderRunCopy(freshDoc());
+    expect(copy).toContain("Then: the newest invoice is first. mutations: 0");
+    expect(copy).not.toContain("<!-- qa-spec");
+    expect(copy).not.toContain("sha256:");
+  });
+});
+
+describe("a check identity", () => {
+  it("to keep same-titled tests of two scenarios apart", () => {
+    const second = source().replace("@qa-scenario: ACTIVE", "@qa-scenario: FREE");
+    const tests = currentDocTests(
+      { scenarios: [parseSpecFile("a.spec.ts", source()), parseSpecFile("b.spec.ts", second)] },
+      { "a.spec.ts": source(), "b.spec.ts": second }
+    );
+    const { markdown } = write(null, tests);
+    expect(new Set(tests.map(test => test.checkId)).size).toBe(4);
+    expect(markdown).toContain("### ACTIVE — exports the invoices");
+    expect(markdown).toContain("### FREE — exports the invoices");
+    expect(write(markdown, tests).update.write).toEqual([]);
+  });
+
+  it("to change the policy fingerprint when the annotation changes", () => {
+    const update = write(freshDoc(), testsOf(source({ exportPolicy: "safe-interaction-no-confirm" }))).update;
+    expect(titles(update.write)).toEqual(["exports the invoices"]);
+  });
+});
