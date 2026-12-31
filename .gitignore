@@ -13,4 +13,6 @@ node_modules/
 *.har
 *.webm
 *-trace.zip
+# TLC runs of the judge model (scripts/__tests__/formal/tla)
+.tla-check/
 .ai
