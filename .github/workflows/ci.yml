@@ -8,7 +8,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # `ubuntu-latest` is 26.04, where this Playwright cannot install Chromium.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
