@@ -57,12 +57,16 @@ export function isQaError(error) {
   return error instanceof QaError;
 }
 
-/** 128 + signal number, as a shell reports a process ended by SIGINT or SIGTERM. */
-const INTERRUPTED_EXIT_CODES = new Set([130, 143]);
+/** 128 + signal number, as a shell reports a process that a signal ended. */
+export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+
+export function interruptedBy(signal, who) {
+  return new EnvironmentError(`${who} interrupted by ${signal}.`, { exitCode: SIGNAL_EXIT_CODES[signal] });
+}
 
 /** Somebody stopped the run. That is never worth another attempt. */
 export function isInterrupted(error) {
-  return isQaError(error) && INTERRUPTED_EXIT_CODES.has(error.exitCode);
+  return isQaError(error) && Object.values(SIGNAL_EXIT_CODES).includes(error.exitCode);
 }
 
 /**

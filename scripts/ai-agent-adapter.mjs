@@ -4,6 +4,9 @@ import { pathToFileURL } from "node:url";
 import { readHermesModelConfig, runHermes } from "./hermes-runner.mjs";
 import { runAside } from "./aside-runner.mjs";
 import { preloginAside } from "./aside-prelogin.mjs";
+import { resolveClaudeModel, runClaude } from "./claude-runner.mjs";
+import { CLI_AGENT_CAPABILITIES } from "./cli-agent-runner.mjs";
+import { CODEX_CAPABILITIES, resolveCodexModel, runCodex } from "./codex-runner.mjs";
 import { execAdapterCapabilities, runExecAgent } from "./exec-runner.mjs";
 import { FIXTURE_ADAPTER_CAPABILITIES, runFixture } from "./fixture-runner.mjs";
 import { runStagehand, STAGEHAND_CAPABILITIES, resolveStagehandModel } from "./stagehand-runner.mjs";
@@ -15,21 +18,21 @@ import { UsageError } from "./errors.mjs";
  * original runHermes: (query, maxTurns, { paths, secrets, requiredKeys,
  * requiredKeyGroups, mode }) -> parsed JSON with the required keys.
  *
- * Select the backend with QA_AI_ADAPTER: a built-in name (hermes, aside, exec,
- * fixture) or a module specifier resolved against the consumer project root.
+ * Select the backend with QA_AI_ADAPTER: a built-in name (see BUILTIN_ADAPTERS)
+ * or a module specifier resolved against the consumer project root.
  */
 /**
- * `blocksEventLoop` is load-bearing, not informational: every built-in adapter
- * runs its CLI with spawnSync, which freezes this process for the whole agent
+ * `blocksEventLoop` is load-bearing, not informational: most built-in adapters
+ * run their CLI with spawnSync, which freezes this process for the whole agent
  * run. Anything that needs the Node event loop *while* the agent browses —
  * Playwright `context.route` handlers above all — will deadlock the browser
  * waiting for a handler that cannot be serviced. Live request interception is
  * therefore only legal for an adapter that declares `blocksEventLoop: false`;
  * blocking adapters must fall back to post-run HAR inspection.
  *
- * `browserTools` is the way around that for a blocking CLI: it reaches the
- * runner's checkpoint server (through `options.browserTools`), so the runner
- * starts it in a child process and keeps its own event loop free.
+ * `browserTools` says the agent can reach the runner's checkpoint server, which
+ * it gets through `options.browserTools`. A blocking adapter that declares it is
+ * run in a child process, so that the runner stays free to answer.
  */
 const DEFAULT_CAPABILITIES = {
   auth: "credentials-in-prompt",
@@ -58,6 +61,20 @@ const BUILTIN_ADAPTERS = {
         return null;
       }
     },
+  },
+  claude: {
+    run: runClaude,
+    capabilities: CLI_AGENT_CAPABILITIES,
+    prelogin: null,
+    resolveModel: resolveClaudeModel,
+    async: true,
+  },
+  codex: {
+    run: runCodex,
+    capabilities: CODEX_CAPABILITIES,
+    prelogin: null,
+    resolveModel: resolveCodexModel,
+    async: true,
   },
   aside: {
     run: runAside,

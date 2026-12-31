@@ -278,6 +278,7 @@ export function finalizeAgentRun(
     validate = null,
     timeoutMs = null,
     timeoutHint = "",
+    installHint = "",
     /** Called with the redacted output before exit-status handling. */
     inspect = null,
   } = {}
@@ -309,7 +310,7 @@ export function finalizeAgentRun(
     if (result.error.code === "ENOENT") {
       throw new EnvironmentError(
         `${adapterLabel} command not found: ${command}.${where}`,
-        { cause: result.error }
+        { hint: installHint, cause: result.error }
       );
     }
     throw new EnvironmentError(

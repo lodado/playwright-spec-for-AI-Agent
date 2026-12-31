@@ -8,8 +8,7 @@ import { redactSensitiveText } from "./agent-output.mjs";
 /**
  * Checkpoint tools need a CLI that can reach this server: Hermes via its
  * plugin, the others via qa-checkpoint.mjs. Such an adapter declares
- * `browserTools`, and runs in a child process so the runner's event loop stays
- * free to answer it.
+ * `browserTools`.
  */
 export function servesQaBrowserTools({ capabilities }) {
   return capabilities.browserTools === true && capabilities.auth === "cdp-attach";

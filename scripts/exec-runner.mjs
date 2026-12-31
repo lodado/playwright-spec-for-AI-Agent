@@ -82,15 +82,15 @@ export function execAdapterCapabilities() {
   };
 }
 
-const CHECKPOINT_SCRIPT = fileURLToPath(new URL("./qa-checkpoint.mjs", import.meta.url));
-const UPLOAD_SCRIPT = fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
+export const CHECKPOINT_SCRIPT = fileURLToPath(new URL("./qa-checkpoint.mjs", import.meta.url));
+export const UPLOAD_SCRIPT =fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
 
 /**
  * A terminal-only CLI cannot load Hermes's plugin, so it reaches the same
  * runner-owned browser tools server through shell commands. The note names the
  * command; the token travels only in the child's environment.
  */
-function withBrowserTools(query, env, browserTools) {
+export function withBrowserTools(query, env, browserTools) {
   const childEnv = { ...env };
   delete childEnv.QA_BROWSER_TOOLS_URL;
   delete childEnv.QA_BROWSER_TOOLS_TOKEN;

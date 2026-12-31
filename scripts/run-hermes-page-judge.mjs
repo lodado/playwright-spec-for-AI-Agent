@@ -17,7 +17,7 @@ import { prepareAdapter } from "./ai-agent-adapter.mjs";
 import { inspectUploadFixtures, assertUploadAdapter, preflightUploads } from "./qa-upload-preflight.mjs";
 import { writeAgentQueryArtifact } from "./agent-output.mjs";
 import { browserbaseOptions, resolveBrowserProvider, readBrowserbaseContext, launchBrowserbaseSession } from "./browser-provider.mjs";
-import { createAdapterLogin, runAgentInBrowser } from "./judge-agent-session.mjs";
+import { createAdapterLogin, runAgentInBrowser, untilStopped } from "./judge-agent-session.mjs";
 import { withSchema } from "./artifact-schema.mjs";
 import {
   EnvironmentError,
@@ -733,7 +733,7 @@ async function judgeInSession(run) {
 
 async function judgeQuarantined(run) {
   try {
-    return await judgeInSession(run);
+    return await untilStopped(run.adapter, stop => judgeInSession({ ...run, stop }));
   } catch (error) {
     // Quarantine the run: partial artifacts (raw output, captures) may have
     // been written already; downstream commands must not report on them.

@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { runAgentAsync } from "./ai-agent-adapter.mjs";
 import { runBrowserbaseAgent } from "./browserbase-agent-runner.mjs";
+import { SIGNAL_EXIT_CODES, interruptedBy } from "./errors.mjs";
 import { getStorageStatePath } from "./hermes-qa-project-config.mjs";
 import { analyzeHarViolations } from "./judge-verdict.mjs";
 import {
@@ -77,6 +78,26 @@ async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations })
   });
 }
 
+/**
+ * Runs `work` with a signal that remembers that somebody stopped the run.
+ *
+ * Playwright closes its browsers on SIGTERM and lets the process live. Without
+ * this the session would then fail for having no browser, which looks like a
+ * flapping environment, and be retried. An adapter that freezes this process
+ * keeps Node's default instead: the signal ends the run on the spot.
+ */
+export async function untilStopped(adapter, work) {
+  if (adapter.capabilities.blocksEventLoop !== false && !servesQaBrowserTools(adapter)) return work(null);
+  const stop = new AbortController();
+  const onSignal = name => stop.abort(interruptedBy(name, "judge"));
+  for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.on(name, onSignal);
+  try {
+    return await work(stop.signal);
+  } finally {
+    for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.removeListener(name, onSignal);
+  }
+}
+
 /** Sign in the browser an adapter owns. */
 function signInAdapterBrowser({ page, targetUrl, adapter, config }) {
   const storageStatePath = getStorageStatePath(page);
@@ -132,30 +153,43 @@ export function createAdapterLogin(run) {
  *   no checkpoint tools
  * @returns {Promise<{ raw: any, runnerEvidence: any }>}
  */
-export async function runAgentInBrowser(run, { query, maxTurns, label, readOnly, options, violations, plannedChecks = null, remoteSession = null }) {
-  const { adapter, paths, allowedOrigins } = run;
-  // Live `context.route` interception needs this process's event loop. An
-  // adapter that uses the runner's browser tools runs in a child process and
-  // leaves it free. Any other blocking adapter (spawnSync) freezes it for the
-  // whole run — enabling the guards there deadlocks the browser, so it gets the
-  // same coverage from the recorded HAR, inspected after the run.
-  const runsInChild = servesQaBrowserTools(adapter);
-  const liveInterception = adapter.capabilities.blocksEventLoop === false || runsInChild;
+export async function runAgentInBrowser(run, request) {
+  run.stop?.throwIfAborted();
+  try {
+    return await runSession(run, request);
+  } catch (error) {
+    // Once the run is stopped its browser is gone, and everything fails in its own way.
+    run.stop?.throwIfAborted();
+    throw error;
+  }
+}
+
+async function runSession(run, { query, maxTurns, label, readOnly, options, violations, plannedChecks = null, remoteSession = null }) {
+  const { adapter, paths, allowedOrigins, stop = null } = run;
+  // Live `context.route` interception needs this process's event loop, and a
+  // blocking adapter (spawnSync) freezes it for the whole run. One that uses the
+  // runner's browser tools is therefore run in a child process. For any other,
+  // enabling the guards would deadlock the browser, so it gets the same coverage
+  // from the recorded HAR, inspected after the run.
+  const servesTools = servesQaBrowserTools(adapter);
+  const blocks = adapter.capabilities.blocksEventLoop !== false;
+  const liveInterception = !blocks || servesTools;
   const session = remoteSession ?? await openRunnerBrowser(run, {
     label,
     allowedOrigins: liveInterception ? allowedOrigins : [],
     blockMutations: liveInterception && readOnly,
   });
   const ownsBrowser = Boolean(session) && !remoteSession;
+  const runsInChild = Boolean(session) && (servesTools ? blocks : Boolean(remoteSession));
   const previousCdp = process.env.BROWSER_CDP_URL;
-  if (ownsBrowser) process.env.BROWSER_CDP_URL = session.cdpUrl;
+  if (session && !runsInChild) process.env.BROWSER_CDP_URL = session.cdpUrl;
 
   let raw;
   let runnerEvidence = null;
   let checkpoint = 0;
   let browserTools;
   try {
-    if (session && runsInChild && plannedChecks) {
+    if (session && servesTools && plannedChecks) {
       browserTools = await startQaBrowserTools({
         session, plannedChecks, allowedOrigins, evidenceDir: paths.evidenceDir, label, secrets: options.secrets,
       });
@@ -164,21 +198,22 @@ export async function runAgentInBrowser(run, { query, maxTurns, label, readOnly,
       ...options,
       secrets: [...options.secrets, ...(remoteSession?.secrets ?? [])],
       ...(browserTools ? { browserTools: { url: browserTools.url, token: browserTools.token } } : {}),
-      // An adapter in this process can file captures itself; a function cannot
-      // cross into a child process.
-      ...(ownsBrowser && !runsInChild ? {
+      // Without those tools an adapter in this process files captures itself; a
+      // function cannot cross into a child process.
+      ...(ownsBrowser && !servesTools ? {
         captureEvidence: () => session.capture(`${label}-checkpoint-${++checkpoint}`),
       } : {}),
     };
-    raw = session && (remoteSession || runsInChild)
+    stop?.throwIfAborted();
+    raw = runsInChild
       ? await runBrowserbaseAgent(session, query, maxTurns, agentOptions)
       : await runAgentAsync(query, maxTurns, agentOptions);
   } finally {
+    if (previousCdp === undefined) delete process.env.BROWSER_CDP_URL;
+    else process.env.BROWSER_CDP_URL = previousCdp;
     try { await browserTools?.close(); }
     finally {
       if (ownsBrowser) {
-        if (previousCdp === undefined) delete process.env.BROWSER_CDP_URL;
-        else process.env.BROWSER_CDP_URL = previousCdp;
         runnerEvidence = await session.close();
         violations.push(...(runnerEvidence.violations ?? []));
         if (!liveInterception && runnerEvidence.harPath) {

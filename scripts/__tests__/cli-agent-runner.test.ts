@@ -1,0 +1,296 @@
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeAdapter, runAgentAsync } from "../ai-agent-adapter.mjs";
+import { installRoot } from "../codex-runner.mjs";
+import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
+import { installFakeClis } from "./fake-ai-cli.mjs";
+
+const scripts = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CDP = "http://127.0.0.1:9222";
+const BROWSE = { mode: "browse", browserTools: { url: "http://127.0.0.1:1/", token: "tool-token" } };
+const CLIS = ["claude", "codex"] as const;
+
+let fake: ReturnType<typeof installFakeClis>;
+const installed: Array<typeof fake> = [];
+
+/** Puts the fake programs on PATH and selects the adapter. */
+function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}) {
+  fake = installFakeClis(endings);
+  installed.push(fake);
+  for (const [name, value] of Object.entries(fake.env)) vi.stubEnv(name, value);
+  vi.stubEnv("QA_AI_ADAPTER", adapter);
+}
+
+/** The value after a flag. */
+const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+/** Codex's `-c key=value` settings. */
+const settings = (args: string[]) =>
+  Object.fromEntries(args.flatMap((arg, i) => (args[i - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]] : [])));
+
+beforeEach(() => {
+  vi.stubEnv("BROWSER_CDP_URL", CDP);
+  vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key-value");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "aws-secret-value");
+  vi.stubEnv("QA_CLAUDE_MODEL", "");
+  vi.stubEnv("QA_CODEX_MODEL", "");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const clis of installed.splice(0)) clis.remove();
+});
+
+describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
+  it("to be the runner's browser, with checkpoint tools and live request guards", () => {
+    const { capabilities } = describeAdapter(cli);
+    expect(capabilities).toMatchObject({ auth: "cdp-attach", blocksEventLoop: false, supportsMaxTurns: false });
+    expect(servesQaBrowserTools({ capabilities })).toBe(true);
+  });
+
+  it("to be the parsed answer, with the prompt on stdin and never in the arguments", async () => {
+    use(cli);
+
+    expect(await runAgentAsync("SECRET PROMPT", null, {})).toMatchObject({ status: "pass", source: cli });
+
+    const { args, stdin } = fake.call(cli);
+    expect(stdin).toBe("SECRET PROMPT");
+    expect(args.join(" ")).not.toContain("SECRET PROMPT");
+  });
+
+  it("to be a clean environment: no secret of the operator, no address of the browser", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { env, cwd } = fake.call(cli);
+    expect(env).not.toHaveProperty("AWS_SECRET_ACCESS_KEY");
+    expect(env).not.toHaveProperty("BROWSER_CDP_URL");
+    expect(env.QA_BROWSER_TOOLS_TOKEN).toBe("tool-token");
+    expect(env.ANTHROPIC_API_KEY).toBe(cli === "claude" ? "anthropic-key-value" : undefined);
+    expect(cwd.startsWith(fake.env.TMPDIR)).toBe(true);
+  });
+
+  it("to be no browser at all in a text stage, even when one is open", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, { mode: "text-only" });
+
+    expect(fake.wasCalled("agent-browser")).toBe(false);
+    expect(fake.call(cli).stdin).toBe("q");
+  });
+
+  it("to be attached to the runner's browser and no other", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const attached = fake.call("agent-browser");
+    expect(attached.cdp).toBe(CDP);
+    // The address of a rented browser holds a key, and arguments show in `ps`.
+    expect(attached.args.join(" ")).not.toContain(CDP);
+    expect(attached.policy.allow).toContain("launch");
+    const { policy, stdin } = fake.call(cli);
+    expect(policy.default).toBe("deny");
+    expect(policy.allow).toContain("click");
+    for (const action of ["launch", "upload", "download", "evaluate", "screenshot", "pdf", "cookies_get", "state_save", "storage_get", "route"]) {
+      expect(policy.allow).not.toContain(action);
+    }
+    expect(stdin).toContain(`"${join(scripts, "qa-browser.mjs")}"`);
+    expect(stdin).toContain(`"${join(scripts, "qa-checkpoint.mjs")}"`);
+  });
+
+  it.each([
+    ["is not installed", { [cli]: null }, 3, "command not found", /sign in with/],
+    ["gives an answer that is not JSON", { [cli]: "not json" }, 4, "did not return valid JSON", /./],
+    ["fails", { [cli]: "crash" }, 3, "failed (exit 7): boom", /^$/],
+  ])("to be the right exit code when the CLI %s", async (_case, endings, exitCode, message, hint) => {
+    use(cli, endings);
+    const paths = { hermesRawOutput: join(fake.env.TMPDIR, "..", "raw.txt") };
+
+    const error = await runAgentAsync("q", null, { paths }).then(() => null, (cause: unknown) => cause);
+
+    expect(error).toMatchObject({ exitCode, message: expect.stringContaining(message), hint: expect.stringMatching(hint) });
+  });
+});
+
+describe("the claude adapter as a CLI that must not leave its limits", () => {
+  it("to be only the runner's three scripts in a browser stage, whatever the operator's settings allow", async () => {
+    use("claude");
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { args } = fake.call("claude");
+    expect(after(args, "--setting-sources")).toBe("");
+    expect(after(args, "--permission-prompts")).toBe("none");
+    expect(args).toContain("--safe-mode");
+    expect(args).toContain("--strict-mcp-config");
+    expect(after(args, "--tools")).toBe("Bash");
+    const allowed: string[] = args.slice(args.indexOf("--allowedTools") + 1);
+    expect(allowed).toHaveLength(6);
+    for (const rule of allowed) expect(rule).toMatch(/^Bash\(.*\/(qa-browser|qa-checkpoint|qa-upload-fixture)\.mjs"? \*\)$/);
+  });
+
+  it("to be no tool at all in a text stage", async () => {
+    use("claude");
+
+    await runAgentAsync("q", null, {});
+
+    const { args } = fake.call("claude");
+    expect(after(args, "--tools")).toBe("");
+    expect(args).not.toContain("--allowedTools");
+  });
+
+  it.each([["", "sonnet"], ["opus", "opus"]])("to be model %j -> %s", async (configured, used) => {
+    use("claude");
+    vi.stubEnv("QA_CLAUDE_MODEL", configured);
+
+    const { agentMeta } = await runAgentAsync("q", null, {});
+
+    expect(after(fake.call("claude").args, "--model")).toBe(used);
+    expect(agentMeta).toMatchObject({ adapter: "claude", model: used });
+  });
+
+  it("to be no key in the files a run leaves", async () => {
+    use("claude", { claude: "answer" });
+    const raw = join(fake.env.TMPDIR, "..", "raw.txt");
+    const query = join(fake.env.TMPDIR, "..", "query.txt");
+
+    await runAgentAsync("key anthropic-key-value token tool-token at http://127.0.0.1:9222", null, {
+      ...BROWSE, paths: { hermesQuery: query, hermesRawOutput: raw },
+    });
+
+    expect(readFileSync(query, "utf8")).toContain("key [redacted] token [redacted] at [redacted]");
+    expect(existsSync(raw)).toBe(true);
+  });
+});
+
+describe("the codex adapter as a CLI held by its sandbox", () => {
+  it("to be a sandbox that reads its tools and writes its scratch folder, not the home folder", async () => {
+    use("codex");
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { args, cwd, env } = fake.call("codex");
+    const set = settings(args);
+    expect(args.slice(0, 4)).toEqual(["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check"]);
+    expect(after(args, "-C")).toBe(cwd);
+    expect(args.at(-1)).toBe("-");
+    expect(set.default_permissions).toBe('"qa"');
+    expect(set.approval_policy).toBe('"never"');
+    expect(set.web_search).toBe('"disabled"');
+    const files = set["permissions.qa.filesystem"];
+    expect(files).toContain('":workspace_roots"={"."="write"}');
+    expect(files).toContain(`${JSON.stringify(env.AGENT_BROWSER_SOCKET_DIR)}="write"`);
+    // agent-browser refuses to start when it cannot read the settings file it is given.
+    expect(files).toContain(`${JSON.stringify(env.AGENT_BROWSER_CONFIG)}="read"`);
+    expect(files).toContain(`${JSON.stringify(`${scripts}/`)}="read"`);
+    expect(files).not.toContain(`${JSON.stringify(homedir())}=`);
+    // The policy decides what the browser may do, so the agent must not rewrite it.
+    expect(env.AGENT_BROWSER_ACTION_POLICY.startsWith(cwd)).toBe(false);
+    expect(files).not.toContain("policy.json");
+  });
+
+  it("to be a sandbox without network and without writes in a text stage", async () => {
+    use("codex");
+
+    await runAgentAsync("q", null, {});
+
+    const set = settings(fake.call("codex").args);
+    expect(set["permissions.qa.filesystem"]).toBe('{":minimal"="read"}');
+    expect(set["permissions.qa.network.enabled"]).toBe("false");
+  });
+
+  it.each([["", null], ["gpt-x", "gpt-x"]])("to be model %j -> %s", async (configured, used) => {
+    use("codex");
+    vi.stubEnv("QA_CODEX_MODEL", configured);
+
+    const { agentMeta } = await runAgentAsync("q", null, {});
+
+    const { args } = fake.call("codex");
+    expect(args.includes("-m") ? after(args, "-m") : null).toBe(used);
+    expect(agentMeta.model).toBe(used);
+  });
+
+  it.each([
+    ["a version manager's node", "/home/me/.nvm/versions/node/v22/bin/node", "/home/me/.nvm/versions/node/v22"],
+    ["Homebrew, whose programs share libraries", "/opt/homebrew/Cellar/node/22/bin/node", "/opt/homebrew"],
+    ["a package without a bin folder", "/home/me/Library/pnpm/agent-browser", "/home/me/Library/pnpm"],
+    ["a program in ~/.local/bin", "/home/me/.local/bin/agent-browser", "/home/me/.local/bin"],
+    ["a program in ~/bin", "/home/me/bin/agent-browser", "/home/me/bin"],
+    ["a program in /bin", "/bin/node", "/bin"],
+  ])("to be a readable folder no wider than needed for %s", (_case, program, folder) => {
+    expect(installRoot(program, "/home/me")).toBe(folder);
+  });
+});
+
+describe("a CLI run as something that leaves nothing behind", () => {
+  it.each([
+    ["an answer", "answer", undefined],
+    ["an answer that is not JSON", "not json", 4],
+    ["a crash", "crash", 3],
+    ["a timeout", "hang", 3],
+    ["a timeout the CLI does not react to", "hang and ignore SIGTERM", 3],
+  ])("to be no process and no folder after %s", async (_case, ending, exitCode) => {
+    use("claude", { claude: ending });
+    if (ending.startsWith("hang")) vi.stubEnv("QA_AGENT_TIMEOUT_MS", "700");
+
+    const error = await runAgentAsync("q", null, BROWSE).then(() => undefined, (cause: { exitCode: number }) => cause);
+
+    expect(error?.exitCode).toBe(exitCode);
+    if (ending.startsWith("hang")) expect(error).toMatchObject({ message: expect.stringContaining("timed out after 700ms") });
+    expect(fake.leftovers()).toEqual({ started: 2, folders: [], processes: [] });
+  });
+
+  it("to be no process and no folder when the browser cannot be attached", async () => {
+    use("claude", { agentBrowser: "refuses" });
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
+      exitCode: 3, message: expect.stringContaining("cannot reach the browser"),
+    });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+    expect(fake.leftovers().folders).toEqual([]);
+  });
+
+  it("to be an install hint, and no model call, without agent-browser", async () => {
+    use("claude", { agentBrowser: null });
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
+      exitCode: 3, message: "agent-browser command not found.", hint: expect.stringContaining("npm install -g agent-browser"),
+    });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+  });
+
+  it("to be a refusal, and no model call, when the runner opened no browser", async () => {
+    use("claude");
+    vi.stubEnv("BROWSER_CDP_URL", "");
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`") });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+  });
+
+  it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const)(
+    "to be no process and no folder after %s, and exit %i",
+    async (signal, exitCode) => {
+      use("claude", { claude: "hang" });
+      const source = `
+        import { runMain } from ${JSON.stringify(join(scripts, "errors.mjs"))};
+        import { runAgentAsync } from ${JSON.stringify(join(scripts, "ai-agent-adapter.mjs"))};
+        await runMain(() => runAgentAsync("q", null, ${JSON.stringify(BROWSE)}));`;
+      const run = spawn(process.execPath, ["--input-type=module", "-e", source], { stdio: "ignore", env: process.env });
+      await vi.waitUntil(() => fake.leftovers().started === 2, { timeout: 10_000, interval: 20 });
+
+      run.kill(signal);
+      const code = await new Promise(done => run.on("close", done));
+
+      expect(code).toBe(exitCode);
+      expect(fake.leftovers()).toEqual({ started: 2, folders: [], processes: [] });
+    }
+  );
+});

@@ -954,6 +954,70 @@ describe("a page with several tests", () => {
   });
 });
 
+describe("a run that somebody stops while the runner's browser is open", () => {
+  let session: ReturnType<typeof sessionStub>;
+
+  beforeEach(() => {
+    Object.assign(mocks.capabilities, { auth: "cdp-attach", blocksEventLoop: false });
+    mocks.hasSessionProfile.mockReturnValue(true);
+    session = sessionStub();
+    mocks.launchAuthenticatedBrowser.mockImplementation(async () => session);
+  });
+
+  it("ends without a retry, although the agent only sees that its browser is gone", async () => {
+    mocks.runAgent.mockImplementation(() => {
+      process.emit("SIGTERM", "SIGTERM");
+      throw new EnvironmentError("browser closed");
+    });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 143 });
+
+    expect(mocks.runAgent).toHaveBeenCalledTimes(1);
+    expect(session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the stop, not the error of the browser that was being opened", async () => {
+    mocks.launchAuthenticatedBrowser.mockImplementation(async () => {
+      process.emit("SIGTERM", "SIGTERM");
+      throw new Error("addCookies: browser has been closed");
+    });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 143 });
+
+    expect(mocks.launchAuthenticatedBrowser).toHaveBeenCalledTimes(1);
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+  });
+
+  it("starts no agent when the signal came before the agent did", async () => {
+    mocks.launchAuthenticatedBrowser.mockImplementation(async () => {
+      process.emit("SIGTERM", "SIGTERM");
+      return session;
+    });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 143 });
+
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+    expect(session.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the signals to Node when the adapter freezes the process, and when the run is over", async () => {
+    const listening = () => process.listenerCount("SIGTERM");
+    const before = listening();
+    const during: number[] = [];
+    mocks.runAgent.mockImplementation(() => {
+      during.push(listening() - before);
+      return agentPayload();
+    });
+
+    await main(ARGV);
+    mocks.capabilities.blocksEventLoop = true;
+    await main(ARGV);
+
+    expect(during).toEqual([1, 0]);
+    expect(listening()).toBe(before);
+  });
+});
+
 describe("a page whose tests belong to different account states", () => {
   const STATE_SPEC = {
     scenarios: ["ACTIVE", "TRIAL"].map(scenarioId => ({
