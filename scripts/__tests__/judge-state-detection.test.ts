@@ -5,10 +5,9 @@ import {
   parseStateOverride,
   reconcileState,
   scenarioHints,
-  selectableScenarioIds,
   UNKNOWN_STATE,
 } from "../judge-state-detection.mjs";
-import { selectScenariosForLiveRun } from "../spec-annotation-reader.mjs";
+import { selectableScenarioIds, selectScenariosForLiveRun } from "../spec-annotation-reader.mjs";
 
 const SPEC = {
   scenarios: [

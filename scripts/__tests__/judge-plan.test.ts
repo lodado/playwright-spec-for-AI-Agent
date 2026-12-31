@@ -179,6 +179,42 @@ describe("buildJudgePlan as a small live spec with a read-write check", () => {
   });
 });
 
+describe("buildJudgePlan as an account whose state is settled", () => {
+  const [active, trial] = spec.scenarios;
+  const secondFile = { ...active, sourceFile: "c.spec.ts", tests: [{ title: "Export", liveRunPolicy: "executable-readonly", stagingMode: "live" }] };
+  const resolved = resolvedSpec({ scenarios: [active, trial, secondFile] });
+  const planFor = (accountState: string) => buildJudgePlan({ ...baseInputs({ accountState }), resolved } as never, makePorts(resolved)).plan;
+
+  it("to be the tests of every spec file that covers the state, and the other states by name", () => {
+    const plan = planFor("SCN_ACTIVE");
+
+    expect(plan.plannedChecks.map((check: { item: string }) => check.item)).toEqual(["Open the page", "Save a draft", "Export"]);
+    expect(plan.notApplicable).toEqual(["SCN_TRIAL"]);
+  });
+
+  it("to be a usage error for a state no test is for, instead of a run without its tests", () => {
+    expect(() => planFor("SCN_ACTVE")).toThrow(
+      expect.objectContaining({ exitCode: 2, message: expect.stringContaining('"SCN_ACTVE"'), hint: "Use one of: SCN_ACTIVE, SCN_TRIAL." }),
+    );
+  });
+});
+
+describe("buildJudgePlan as a spec document with a test nobody wrote sentences for", () => {
+  it("to be a planned check that says so, and no other", () => {
+    const resolved = resolvedSpec(readOnlySpec);
+    const ports = makePorts(resolved);
+    const firstCheck = (unwritten: string[]) => buildJudgePlan(
+      { ...baseInputs(), resolved } as never,
+      { ...ports, readSpecDocument: () => ({ ...ports.readSpecDocument(), unwritten }) },
+    ).plan.plannedChecks[0];
+
+    const written = firstCheck([]);
+
+    expect(written).not.toHaveProperty("unwritten");
+    expect(firstCheck([written.checkId])).toEqual({ ...written, unwritten: true });
+  });
+});
+
 describe("buildJudgePlan as a page with nothing to check", () => {
   it("to be one session with no planned check, so the run still reports the empty plan", () => {
     const resolved = resolvedSpec({ scenarios: [] });

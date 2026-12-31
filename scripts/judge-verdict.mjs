@@ -119,29 +119,32 @@ export function mergeRunnerEvidence(evidences) {
 
 /**
  * One browser served every session (a remote browser is rented for the whole
- * run), so its evidence arrives once, at the end. A session may cite what was
- * captured for its own checks; what the browser showed when it closed belongs
- * to the last session only.
+ * run), so its evidence arrives once, at the end. A session may cite only what
+ * its own attempt captured or uploaded, not what another session or an attempt
+ * that failed left behind. What the browser showed when it closed belongs to
+ * the last session.
  *
- * @template {{ plannedChecks: any[] }} S
+ * @template {{ ownEvidence?: { checkpoints: any[], uploads: any[] } | null }} S
  * @param {S[]} sessions
  * @param {any} evidence
  * @returns {Array<S & { runnerEvidence: any }>}
  */
 export function shareRunnerEvidence(sessions, evidence) {
+  const filesOf = checkpoints => new Set((checkpoints ?? []).flatMap(checkpoint => checkpoint.evidenceRefs ?? []));
+  const requested = filesOf(evidence.checkpoints);
   return sessions.map((session, index) => {
-    if (index === sessions.length - 1) return { ...session, runnerEvidence: evidence };
-    const ids = session.plannedChecks.map(check => check.checkId);
-    const own = new Set((evidence.checkpoints ?? [])
-      .filter(checkpoint => ids.includes(checkpoint.checkId))
-      .flatMap(checkpoint => checkpoint.evidenceRefs ?? []));
-    const only = files => (Array.isArray(files) ? files.filter(file => own.has(file)) : []);
+    const { checkpoints = [], uploads = [] } = session.ownEvidence ?? {};
+    const own = filesOf(checkpoints);
+    const isLast = index === sessions.length - 1;
+    const only = files => (Array.isArray(files) ? files.filter(file => own.has(file) || (isLast && !requested.has(file))) : []);
     return {
       ...session,
       runnerEvidence: {
         ...evidence,
         screenshots: only(evidence.screenshots),
         ariaSnapshots: only(evidence.ariaSnapshots),
+        checkpoints,
+        uploads,
       },
     };
   });
@@ -478,7 +481,7 @@ function deriveCause({ status, declared, checks, violations }) {
  */
 export function normalizeBrowseDecision(raw = {}, options) {
   const { plannedChecks = [], runnerEvidence = null, ...rest } = options;
-  return decideSessions([{ raw, plannedChecks, runnerEvidence }], rest);
+  return decideSessions([{ raw, plannedChecks, runnerEvidence }], { ...rest, planRequired: false });
 }
 
 /**
@@ -527,7 +530,12 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
       floorNotes.push(`"${item}" reported an unrecognised result`);
     }
     let demotedFrom = null;
-    if (result === "pass") {
+    if (plannedCheck?.unwritten && result !== "fail") {
+      // There was no question to answer, so no answer but a failure counts.
+      if (result === "pass") demotedFrom = "pass";
+      result = "manual_review";
+      floorNotes.push(`"${item}" has no sentences in the spec document to judge it by`);
+    } else if (result === "pass") {
       if (confidence === "low") {
         result = "manual_review";
         demotedFrom = "pass";
@@ -570,11 +578,15 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
 
 /**
  * A session whose only finding is that its test does not apply to this account
- * says nothing about the page, unless it calls the page a failure all the same.
- * Any other skip means the session could not do its work, so it still counts.
+ * says nothing about the page, unless it calls the page a failure or blames a
+ * defect all the same. Any other skip means the session could not do its work,
+ * so it still counts.
  */
 function isNotApplicable({ raw, checks }) {
-  return raw.status !== "fail" && checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
+  const reported = Array.isArray(raw.checks) ? raw.checks : [];
+  const blamesDefect = [raw, ...reported].some(claim => claim?.cause === "PRODUCT_DEFECT" || claim?.cause === "HARNESS_DEFECT");
+  return raw.status !== "fail" && !blamesDefect
+    && checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
 }
 
 /**
@@ -584,10 +596,11 @@ function isNotApplicable({ raw, checks }) {
  * @param {Array<{ raw?: any, plannedChecks?: PlannedCheck[], runnerEvidence?: any }>} sessions
  * @param {{ violations?: Array<{ kind: string, detail?: string }>,
  *           fileExists: (path: string) => boolean,
- *           readText: (path: string) => string }} options
+ *           readText: (path: string) => string,
+ *           planRequired?: boolean }} options `planRequired: false` reads an answer that has no plan to compare with
  * @returns {BrowseDecision}
  */
-export function decideSessions(sessions, { violations = [], fileExists, readText }) {
+export function decideSessions(sessions, { violations = [], fileExists, readText, planRequired = true }) {
   const evidenceOptions = { fileExists, readText, ariaCache: new Map() };
   const floorNotes = [];
   const reports = sessions.map(session => ({
@@ -625,6 +638,10 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
       ? "manual_review"
       : "pass";
 
+  if (planRequired && plannedChecks.length === 0) {
+    derived = worst(derived, "manual_review");
+    floorNotes.push("the plan has no test, so nothing the agent reports can show the page works");
+  }
   if (coverage.missing.length > 0) {
     derived = worst(derived, "manual_review");
     floorNotes.push(

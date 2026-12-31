@@ -20,7 +20,8 @@ CONSTANTS
   GuardsWhileRunning, \* FALSE: writes are only found in the recording afterwards
   CloseBeforeNext,    \* FALSE: the detection browser stays open while the next one opens
   StopIsRemembered,   \* FALSE: only the running CLI reacts to a signal
-  EvidencePerAttempt  \* FALSE: a retry keeps the checkpoints of the attempt before it
+  EvidencePerAttempt, \* FALSE: a retry keeps the checkpoints of the attempt before it
+  StopBeatsVerdict    \* FALSE: a signal during the last cleanup is forgotten
 
 VARIABLES
   setup,      \* what this run is: [detect, public, readOnly, sessions]
@@ -241,7 +242,8 @@ Next_ ==
             /\ used' = [env |-> 0, answer |-> 0]
             /\ IF stage < setup.sessions
                  THEN Enter(stage + 1) /\ UNCHANGED <<browsers, outcome>>
-                 ELSE Finish("judged")
+                 \* judge-agent-session.mjs untilStopped looks at the signal once more.
+                 ELSE Finish(IF stopped /\ StopBeatsVerdict THEN "interrupted" ELSE "judged")
        [] stage > 0 /\ result = "defect" ->
             Finish("failed") /\ UNCHANGED <<used, verdicts>>
        [] stage > 0 /\ result = "environment" ->
@@ -321,6 +323,8 @@ PassNeedsOwnEvidence == \A s \in Stages : verdicts[s].status = "pass" => verdict
 RetryBound == used.env <= EnvBudget /\ used.answer <= AnswerBudget /\ attempt <= MaxAttempts
 
 StopIsFinal == ~late
+
+StoppedIsNotJudged == outcome = "judged" => signal = "none"
 
 JudgedMeansEveryTest == outcome = "judged" => \A s \in 1..setup.sessions : verdicts[s].status # "none"
 

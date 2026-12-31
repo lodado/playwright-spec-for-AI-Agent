@@ -467,6 +467,16 @@ describe("abstract-ai stage", () => {
     expect(await runStage()).toBe(true);
   });
 
+  it.each(["## FREE", "### ACTIVE", "# Notes"])("to not take the agent's own heading %s for an edit by a person", async (heading) => {
+    const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
+    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: `${livePlan}\n\n${heading}\n\nMore about this group.\n` }));
+    await runStage();
+
+    expect(readDoc()).not.toContain("More about this group.");
+    // An edited block would stop --force with a conflict.
+    expect(await runStage("--force")).toBe(true);
+  });
+
   it("to leave the document alone when the agent answers with nothing", async () => {
     await runStage();
     const before = readDoc();

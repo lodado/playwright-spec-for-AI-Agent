@@ -2,7 +2,7 @@ import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolveAdapterName } from "./ai-agent-adapter.mjs";
 import { redactSensitiveText, resolveTimeoutMs } from "./agent-output.mjs";
-import { AgentOutputError, EnvironmentError, QaError, UsageError } from "./errors.mjs";
+import { AgentOutputError, EnvironmentError, QaError, SIGNAL_EXIT_CODES, UsageError } from "./errors.mjs";
 
 function redact(value, secrets) {
   let text = String(value ?? "");
@@ -67,8 +67,7 @@ export async function runBrowserbaseAgent(session, query, maxTurns, options = {}
       clearTimeout(graceTimer);
       const settle = () => {
         settled = true;
-        process.removeListener("SIGINT", onInt);
-        process.removeListener("SIGTERM", onTerm);
+        for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.removeListener(name, cancel);
         if (child.connected) child.disconnect();
         child.unref();
         if (error) reject(error);
@@ -85,11 +84,9 @@ export async function runBrowserbaseAgent(session, query, maxTurns, options = {}
       }
     };
     const cancel = signal => finish(new EnvironmentError(`Browserbase agent interrupted by ${signal}.`, {
-      exitCode: signal === "SIGINT" ? 130 : 143,
+      exitCode: SIGNAL_EXIT_CODES[signal],
     }), undefined, true);
-    const onInt = () => cancel("SIGINT"), onTerm = () => cancel("SIGTERM");
-    process.on("SIGINT", onInt);
-    process.on("SIGTERM", onTerm);
+    for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.on(name, cancel);
     const timer = setTimeout(() => finish(new EnvironmentError(`Browserbase agent process timed out after ${timeoutMs}ms.`)), timeoutMs);
     child.once("error", error => finish(restoreError(error, secrets)));
     child.once("exit", code => finish(new EnvironmentError(`Browserbase agent process exited without a result (exit ${code}).`)));

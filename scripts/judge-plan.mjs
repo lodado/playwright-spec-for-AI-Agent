@@ -12,6 +12,7 @@ import { isReadOnlyPlan, resolveJudgeTurnBudget } from "./judge-verdict.mjs";
 import {
   buildBrowseChecklist,
   listAlwaysRunScenarios,
+  selectableScenarioIds,
   selectScenariosForLiveRun,
 } from "./spec-annotation-reader.mjs";
 
@@ -29,8 +30,8 @@ import {
  *
  * @typedef {object} JudgePlanPorts
  * @property {(paths: any, page: string) => any} resolveSpecForJudge the `spec` artifact and its staleness, or null
- * @property {(page: string, definition: any) => { source: string, hash: string, planFor: (checkIds: string[]) => string }} readSpecDocument
- *   the reviewed spec document; throws when it does not match the tests
+ * @property {(page: string, definition: any) => { source: string, hash: string, planFor: (checkIds: string[]) => string, unwritten?: string[] }} readSpecDocument
+ *   the reviewed spec document; throws when it does not match the tests. `unwritten` are the checks it has no sentences for
  * @property {(config: any) => any} buildStagingLogin
  * @property {(spec: any, page: string) => any} buildUploadFixturesPayload
  * @property {(uploadFixtures: any) => unknown} inspectUploadFixtures
@@ -133,13 +134,22 @@ export function buildJudgePlan(
   // measured against a denominator that was never applicable. With a state
   // settled, the run carries that state plus the always-run scenarios and
   // nothing else.
+  const states = selectableScenarioIds(specDefinition);
+  if (accountState && states.length > 0 && !states.includes(accountState)) {
+    // It would leave the always-run tests only, and the page could pass on those.
+    throw new UsageError(`No test of page "${page}" is for the account state "${accountState}".`, {
+      hint: `Use one of: ${states.join(", ")}.`,
+    });
+  }
   const scopedScenarios = accountState
     ? selectScenariosForLiveRun(specDefinition, accountState)
     : null;
   const notApplicable = scopedScenarios
-    ? (specDefinition.scenarios ?? [])
-        .map(scenario => scenario.scenarioId)
-        .filter(id => !scopedScenarios.some(scenario => scenario.scenarioId === id))
+    ? [...new Set(
+        (specDefinition.scenarios ?? [])
+          .filter(scenario => !scopedScenarios.includes(scenario))
+          .map(scenario => scenario.scenarioId)
+      )]
     : [];
   const scopedSpec = scopedScenarios
     ? { ...specDefinition, scenarios: scopedScenarios }
@@ -164,6 +174,7 @@ export function buildJudgePlan(
       ? { ...uploadFixtures.defaults, ...ports.resolveFixturePaths(fixtures) }
       : {},
     requiredUploadFixtures: liveRunPolicy === "executable-interaction" ? ports.resolveFixturePaths(requiredUploadFixtures) : {},
+    ...(specDocument.unwritten?.includes(checkId) ? { unwritten: true } : {}),
   }));
 
   const documentFor = (checks, fixtures) =>

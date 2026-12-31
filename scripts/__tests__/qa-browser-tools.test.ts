@@ -136,6 +136,28 @@ it('to be: the shell checkpoint command captures evidence owned by the named che
   expect(session.evidence.checkpoints.map((checkpoint: any) => checkpoint.checkId)).toEqual(['chk_read']);
 }));
 
+it('to be: a second server on one browser keeps the first one\'s files and lists only its own captures and uploads', async () => withTools(async ({ page, session, tools, call }) => {
+  const target = { checkId: 'chk_upload', url: page.url() };
+  const first = await (await call({ action: 'capture', ...target })).json();
+  await call({ action: 'upload', fixture: 'upload', ...target });
+  const again = await startQaBrowserTools({ session, plannedChecks: checks, allowedOrigins: [origin], evidenceDir: root, label: 'test' });
+  try {
+    const { evidenceRefs } = await requestCheckpoint({ ...target, env: { QA_BROWSER_TOOLS_URL: again.url, QA_BROWSER_TOOLS_TOKEN: again.token } });
+    expect(evidenceRefs.filter((file: string) => first.evidenceRefs.includes(file))).toEqual([]);
+    expect(again.ownEvidence).toMatchObject({ checkpoints: [{ checkId: 'chk_upload', evidenceRefs }], uploads: [] });
+    expect(tools.ownEvidence).toMatchObject({ checkpoints: [first], uploads: [{ receiptId: 'upload_1' }] });
+  } finally { await again.close(); }
+}));
+
+it('to be: a sandboxed shell command reaches the server through a file when it has no network', async () => {
+  const server = createServer((req, res) => res.end(JSON.stringify({ host: req.headers.host })));
+  const socket = join(root, 'tools.sock');
+  await new Promise<void>(resolve => server.listen(socket, resolve));
+  const env = { QA_BROWSER_TOOLS_URL: 'http://127.0.0.1:1/', QA_BROWSER_TOOLS_TOKEN: 'token', QA_BROWSER_TOOLS_SOCKET: socket };
+  expect(await requestCheckpoint({ checkId: 'chk_read', url: origin, env })).toEqual({ host: '127.0.0.1:1' });
+  await new Promise(resolve => server.close(resolve));
+});
+
 it('to be: the shell checkpoint command reports a refusal instead of returning evidence', async () => withTools(async ({ page, session, tools }) => {
   const env = { QA_BROWSER_TOOLS_URL: tools.url, QA_BROWSER_TOOLS_TOKEN: tools.token };
   await expect(requestCheckpoint({ checkId: 'forged', url: page.url(), env })).rejects.toThrow(/check ID/i);

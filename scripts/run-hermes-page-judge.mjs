@@ -57,9 +57,9 @@ import {
   parseStateOverride,
   reconcileState,
   scenarioHints,
-  selectableScenarioIds,
   UNKNOWN_STATE,
 } from "./judge-state-detection.mjs";
+import { selectableScenarioIds } from "./spec-annotation-reader.mjs";
 import { appendRunEvent, newRunId } from "./qa-run-ledger.mjs";
 import { writeCtrf } from "./qa-ctrf.mjs";
 import { appendVerdict } from "./qa-verdict-history.mjs";
@@ -357,12 +357,13 @@ export function prepareJudgePlan(inputs) {
   return plan;
 }
 
+const PROMPT_FILE = /^-hermes-query(?:-check\d+)?\.txt$/;
 const SESSION_FILE = /^-hermes-(?:query|raw-output)(?:-check\d+)?\.txt$/;
 
 /** Prompts and answers of an earlier run must not read as this run's. */
-function clearSessionFiles({ outputDir, slug }) {
+function clearSessionFiles({ outputDir, slug }, kind = SESSION_FILE) {
   for (const file of readdirSync(outputDir)) {
-    if (file.startsWith(slug) && SESSION_FILE.test(file.slice(slug.length))) {
+    if (file.startsWith(slug) && kind.test(file.slice(slug.length))) {
       rmSync(join(outputDir, file), { force: true });
     }
   }
@@ -594,7 +595,8 @@ function formatDryRunSummary(run, plan) {
 
 function dryRunJudge(run) {
   const plan = prepareJudgePlan(judgePlanInputs(run, parseStateOverride(run.argv)));
-  clearSessionFiles(run.paths);
+  // The answers on disk are the last real run's, and stay.
+  clearSessionFiles(run.paths, PROMPT_FILE);
   for (const [index, { query }] of plan.sessions.entries()) {
     writeAgentQueryArtifact(sessionFiles(run.paths, sessionSuffix(plan, index)), query, plan.secrets);
   }

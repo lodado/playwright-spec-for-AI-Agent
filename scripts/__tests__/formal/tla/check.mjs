@@ -28,6 +28,7 @@ const SWITCHED_OFF = {
   CloseBeforeNext: "OneProfileHolder",
   StopIsRemembered: "StopIsFinal",
   EvidencePerAttempt: "PassNeedsOwnEvidence",
+  StopBeatsVerdict: "StoppedIsNotJudged",
 };
 const REACHED = [
   "NeverPasses", "NeverJudgesTwoTests", "NeverUsesEveryRetry", "NeverInterruptedWhileRunning", "NeverClaimsWithoutEvidence",

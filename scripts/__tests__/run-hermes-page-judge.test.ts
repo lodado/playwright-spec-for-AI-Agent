@@ -945,10 +945,13 @@ describe("a page with several tests", () => {
   it("keeps each session's prompt in its own file, and none from an earlier run", async () => {
     const queryFiles = () => readdirSync(outputDir).filter(name => name.includes("-hermes-query")).sort();
     writeFileSync(join(outputDir, "dashboard-hermes-query-check9.txt"), "an earlier run");
+    writeFileSync(join(outputDir, "dashboard-hermes-raw-output-check1.txt"), "the last real answer");
 
     expect(await main([...ARGV, "--dry-run"])).toBe(0);
 
     expect(mocks.runAgent).not.toHaveBeenCalled();
+    // A dry run gets no answers, so it has none to put in their place.
+    expect(readFileSync(join(outputDir, "dashboard-hermes-raw-output-check1.txt"), "utf8")).toBe("the last real answer");
     expect(queryFiles()).toEqual([1, 2, 3].map(n => `dashboard-hermes-query-check${n}.txt`));
     expect(readFileSync(join(outputDir, "dashboard-hermes-query-check2.txt"), "utf8")).toContain(`### ACTIVE — ${TITLES[1]}`);
   });

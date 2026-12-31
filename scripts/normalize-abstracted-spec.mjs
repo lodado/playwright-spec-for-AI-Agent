@@ -79,7 +79,9 @@ function splitBlocks(livePlan) {
       blocks.push(current);
       continue;
     }
-    if (current) current.lines.push(line);
+    // A group heading of the agent's belongs to no test, nor does the text under it.
+    if (/^#{1,2}\s/.test(line)) current = null;
+    current?.lines.push(line);
   }
 
   return blocks;

@@ -6,6 +6,7 @@ import {
   currentDocTests,
   planSpecDocUpdate,
   renderRunCopy,
+  unwrittenCheckIds,
 } from "../qa-spec-doc.mjs";
 import { parseSpecFile } from "../spec-annotation-reader.mjs";
 import { UsageError } from "../errors.mjs";
@@ -264,6 +265,8 @@ describe("a block the agent failed to write", () => {
     const markdown = applySpecDocUpdate(null, { page: "billing", tests, update, written });
     expect(() => assertSpecDocCurrent(markdown, tests, { page: "billing", path: "x" })).not.toThrow();
     expect(titles(planSpecDocUpdate(compareSpecDoc(markdown, tests), {}).write)).toEqual(["lists invoices newest first"]);
+    expect(unwrittenCheckIds(markdown)).toEqual([tests[0].checkId]);
+    expect(unwrittenCheckIds(markdown.replace("Given: a", "Given: the billing page is open"))).toEqual([]);
   });
 });
 

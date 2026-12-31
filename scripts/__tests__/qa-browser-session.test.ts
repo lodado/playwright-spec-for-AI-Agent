@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertPrivateProfileDir,
+  connectExistingBrowser,
   ensurePrivateProfileDir,
   findFreePort,
   hasSessionProfile,
@@ -63,10 +64,11 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
     routeHandler?: (route: any) => Promise<void>;
     tracingStopped: string[];
     closed: number;
+    disconnected: number;
     cookiesAdded: any[][];
     addCookiesError?: Error;
     routeError?: Error;
-  } = { tracingStopped: [], closed: 0, cookiesAdded: [] };
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [] };
   const context = {
     pages: () => [page],
     tracing: {
@@ -97,6 +99,9 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
       calls.profileDir = dir;
       calls.launchOptions = options;
       return context;
+    },
+    async connectOverCDP() {
+      return { contexts: () => [context], async close() { calls.disconnected += 1; } };
     },
   };
   return { calls, chromium: async () => chromium };
@@ -269,6 +274,29 @@ describe("runner-owned evidence", () => {
     await expect(launchAuthenticatedBrowser({ root, chromiumFactory: chromium, blockMutations: true }))
       .rejects.toThrow("no guards");
     expect(calls.closed).toBe(1);
+  });
+
+  it("guards the operator's own browser too, and only disconnects from it", async () => {
+    const { calls, chromium } = fakeChromium(fakePage({}));
+
+    const session = await connectExistingBrowser({
+      cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"], blockMutations: true,
+    });
+    const write = fakeRoute("https://staging.test/api/save", "POST", { navigation: false });
+    await calls.routeHandler!(write);
+
+    expect(write.outcome).toEqual(["abort:blockedbyclient"]);
+    expect((await session.close()).violations).toContainEqual({ kind: "blocked-mutation", detail: "POST /api/save" });
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
+  });
+
+  it("disconnects from the operator's browser when its request guards cannot be installed", async () => {
+    const { calls, chromium } = fakeChromium(fakePage({}));
+    calls.routeError = new Error("no guards");
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, blockMutations: true }))
+      .rejects.toThrow("no guards");
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
   });
 
   it("opens a temporary profile without any login, owner-only, and removes it on close", async () => {

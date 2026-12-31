@@ -146,14 +146,6 @@ export function reconcileState(detection, expected) {
   };
 }
 
-/** Scenario ids worth choosing between — always-run ones are never a choice. */
-export function selectableScenarioIds(spec) {
-  return (spec?.scenarios ?? [])
-    .filter(scenario => !scenario.liveSkip && !scenario.alwaysRun)
-    .map(scenario => scenario.scenarioId)
-    .filter(Boolean);
-}
-
 /** One line per state so the detector knows what distinguishes them. */
 export function scenarioHints(spec) {
   const hints = {};

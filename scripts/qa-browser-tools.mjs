@@ -28,16 +28,18 @@ export async function startQaBrowserTools({ session, plannedChecks, allowedOrigi
   const evidence = session.evidence ??= {};
   for (const key of ["screenshots", "ariaSnapshots", "violations", "checkpoints", "uploads"]) evidence[key] ??= [];
   const receipts = new Map();
-  let sequence = 0;
+  // What this server's agent asked for. A rented browser keeps one record for all of its agents.
+  const ownEvidence = { checkpoints: [], uploads: [] };
   let queue = Promise.resolve();
   let closing = false;
 
   async function capture(page, checkId) {
     if (!evidenceDir) return { checkId, url: page.url(), evidenceRefs: [] };
-    const captured = await captureSettledEvidence({ pages: () => [page] }, evidenceDir, `${label}-checkpoint-${++sequence}`);
+    const captured = await captureSettledEvidence({ pages: () => [page] }, evidenceDir, `${label}-checkpoint-${evidence.checkpoints.length + 1}`);
     for (const key of ["screenshots", "ariaSnapshots", "violations"]) evidence[key].push(...captured[key]);
     const checkpoint = { checkId, url: page.url(), evidenceRefs: [...captured.screenshots, ...captured.ariaSnapshots] };
     evidence.checkpoints.push(checkpoint);
+    ownEvidence.checkpoints.push(checkpoint);
     if (!checkpoint.evidenceRefs.length) throw new Error("No checkpoint artifacts could be captured.");
     return checkpoint;
   }
@@ -78,6 +80,7 @@ export async function startQaBrowserTools({ session, plannedChecks, allowedOrigi
         writeFileSync(receipt.receiptPath, JSON.stringify(receipt, null, 2), { mode: 0o600 });
       }
       evidence.uploads.push(receipt);
+      ownEvidence.uploads.push(receipt);
       receipts.set(key, receipt);
       return receipt;
     } finally { await inputElement.dispose(); }
@@ -111,7 +114,7 @@ export async function startQaBrowserTools({ session, plannedChecks, allowedOrigi
   });
   url = `http://127.0.0.1:${server.address().port}/`;
   return {
-    url, token,
+    url, token, ownEvidence,
     async close() {
       closing = true;
       await queue;

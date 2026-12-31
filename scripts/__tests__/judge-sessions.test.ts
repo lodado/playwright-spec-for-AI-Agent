@@ -122,6 +122,20 @@ describe("decideSessions as a session that skipped its test", () => {
     expect(decideSessions([scorePasses(), badgeSkipped("not-applicable", { status: "fail" })], io).status).toBe("fail");
   });
 
+  it.each([
+    ["session", { cause: "PRODUCT_DEFECT" }, {}],
+    ["session", { cause: "HARNESS_DEFECT" }, {}],
+    ["check", {}, { cause: "PRODUCT_DEFECT" }],
+  ])("to be manual_review when the %s blames a defect while calling its test not applicable", (_who, raw, check) => {
+    const blames = session(
+      BADGE,
+      { result: "skip", skipReason: "not-applicable", detail: 'the badge reads "Free plan"', ...check },
+      { status: "manual_review", cause: "ENVIRONMENT_DEFECT", snapshot: "/e/free.yaml", ...raw },
+    );
+
+    expect(decideSessions([scorePasses(), blames], io).status).toBe("manual_review");
+  });
+
   it("to be manual_review when no test applied, because nothing was verified", () => {
     const decision = decideSessions([badgeSkipped("not-applicable"), badgeSkipped("not-applicable")], io);
 
@@ -136,6 +150,30 @@ describe("decideSessions as a session that skipped its test", () => {
 
     expect(badge.skipReason).toBe("not-applicable");
     expect(score).not.toHaveProperty("skipReason");
+  });
+});
+
+describe("decideSessions as a plan with nothing written to check", () => {
+  it("to be manual_review for a run without a single planned test, whatever the agent invents", () => {
+    const { raw, runnerEvidence } = scorePasses();
+
+    const decision = decideSessions([{ raw, plannedChecks: [], runnerEvidence }], io);
+
+    expect(decision.status).toBe("manual_review");
+    expect(decision.summary).toContain("the plan has no test");
+  });
+
+  it.each([
+    ["a pass", { result: "pass" }],
+    ["not applicable", { result: "skip", skipReason: "not-applicable" }],
+  ])("to be manual_review for a test whose sentences nobody wrote, even when the agent calls it %s", (_claim, check) => {
+    const unwritten = session({ ...BADGE, unwritten: true } as typeof BADGE, { detail: 'the badge reads "Pro plan"', ...check }, { snapshot: "/e/badge.yaml" });
+
+    const decision = decideSessions([scorePasses(), unwritten], io);
+
+    expect(decision.status).toBe("manual_review");
+    expect(decision.checks[1].result).toBe("manual_review");
+    expect(decision.summary).toContain('"shows the plan badge" has no sentences in the spec document');
   });
 });
 
@@ -159,21 +197,38 @@ describe("runner evidence as a run with several browsers", () => {
 });
 
 describe("runner evidence as one remote browser shared by every session", () => {
+  const score = { checkId: "chk_score", evidenceRefs: ["/e/score.yaml"] };
+  const badge = { checkId: "chk_badge", evidenceRefs: ["/e/badge.yaml"] };
   const evidence = {
     ariaSnapshots: ["/e/score.yaml", "/e/badge.yaml", "/e/final.yaml"],
     screenshots: [],
-    checkpoints: [
-      { checkId: "chk_score", evidenceRefs: ["/e/score.yaml"] },
-      { checkId: "chk_badge", evidenceRefs: ["/e/badge.yaml"] },
-    ],
+    checkpoints: [score, badge],
+    uploads: [],
   };
 
   it("to be each session's own captures, with the closing capture left to the last", () => {
-    const shared = shareRunnerEvidence([{ plannedChecks: [SCORE] }, { plannedChecks: [BADGE] }], evidence);
+    const shared = shareRunnerEvidence([
+      { plannedChecks: [SCORE], ownEvidence: { checkpoints: [score], uploads: [] } },
+      { plannedChecks: [BADGE], ownEvidence: { checkpoints: [badge], uploads: [] } },
+    ], evidence);
 
     expect(shared.map(({ runnerEvidence }) => runnerEvidence.ariaSnapshots)).toEqual([
       ["/e/score.yaml"],
-      ["/e/score.yaml", "/e/badge.yaml", "/e/final.yaml"],
+      ["/e/badge.yaml", "/e/final.yaml"],
     ]);
+  });
+
+  it("to be no pass on what an earlier, failed attempt at the same test captured or uploaded", () => {
+    const lost = { receiptId: "upload_1", checkId: "chk_score", path: "/f.pdf" };
+    const upload = { ...SCORE, uploadFixtures: { doc: "/f.pdf" } };
+    const claims = session(upload, { result: "pass", detail: 'the card reads "98%"', uploadRefs: ["upload_1"] });
+
+    const [shared] = shareRunnerEvidence(
+      [{ ...claims, ownEvidence: { checkpoints: [], uploads: [] } }],
+      { ...evidence, uploads: [lost] },
+    );
+
+    expect(shared.runnerEvidence).toMatchObject({ ariaSnapshots: ["/e/final.yaml"], checkpoints: [], uploads: [] });
+    expect(decideSessions([shared], io).status).toBe("manual_review");
   });
 });

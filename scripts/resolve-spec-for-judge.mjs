@@ -11,6 +11,7 @@ import {
   currentDocTests,
   hashSpecDoc,
   renderRunCopy,
+  unwrittenCheckIds,
 } from "./qa-spec-doc.mjs";
 import { SPEC_READER_VERSION } from "./spec-annotation-reader.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
@@ -57,5 +58,6 @@ export function readSpecDocument(page, definition) {
     source: basename(path),
     hash: hashSpecDoc(markdown),
     planFor: checkIds => renderRunCopy(markdown, checkIds),
+    unwritten: unwrittenCheckIds(markdown),
   };
 }

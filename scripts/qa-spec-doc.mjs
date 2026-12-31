@@ -378,6 +378,13 @@ export function renderRunCopy(markdown, checkIds = null) {
     .join("\n");
 }
 
+/** The tests whose block still holds the runner's placeholder, because the agent wrote nothing for them. */
+export function unwrittenCheckIds(markdown) {
+  return parseSegments(markdown)
+    .filter(segment => segment.kind === "block" && segment.meta?.placeholder && !segment.edited)
+    .map(segment => segment.meta.checkId);
+}
+
 /** Changes when a sentence or policy the judge reads changes, and only then. */
 export function hashSpecDoc(markdown) {
   return hashText(renderRunCopy(markdown));

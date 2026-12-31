@@ -407,12 +407,15 @@ async function launchIntoProfile(profileDir, {
  * Evidence is thinner than a runner-launched context: tracing and per-page
  * capture work, HAR does not, because `recordHar` is a launch-time option and
  * this context already exists. `close()` disconnects; it never closes the
- * operator's browser.
+ * operator's browser. The request guards cover every tab of that browser while
+ * the run is connected, because the agent can switch between them.
  */
 export async function connectExistingBrowser({
   cdpUrl,
   evidenceDir = null,
   label = "session",
+  allowedOrigins = [],
+  blockMutations = false,
   chromiumFactory = importChromium,
 } = {}) {
   if (!cdpUrl) {
@@ -450,6 +453,14 @@ export async function connectExistingBrowser({
   }
 
   const context = browser.contexts()[0] ?? (await browser.newContext());
+  if (allowedOrigins.length > 0 || blockMutations) {
+    try {
+      await installRequestGuards(context, { allowedOrigins, blockMutations, violations: evidence.violations });
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
 
   if (evidenceDir) {
     try {
