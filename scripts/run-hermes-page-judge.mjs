@@ -735,7 +735,7 @@ async function judgeInSession(run) {
 
 async function judgeQuarantined(run) {
   try {
-    return await untilStopped(run.adapter, stop => judgeInSession({ ...run, stop }));
+    return await untilStopped(run, stop => judgeInSession({ ...run, stop }));
   } catch (error) {
     // Quarantine the run: partial artifacts (raw output, captures) may have
     // been written already; downstream commands must not report on them.

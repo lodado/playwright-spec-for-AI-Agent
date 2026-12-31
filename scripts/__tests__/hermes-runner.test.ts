@@ -208,6 +208,17 @@ describe("extractJsonFromHermesOutput", () => {
     ).toEqual(inner);
   });
 
+  it.each([
+    ["quotes another object after its verdict", 'The API answered {"status":"ok"}.'],
+    ["takes its verdict back", "On second thought, this must be a fail."],
+    ["gives a second verdict", '{"status":"pass","summary":"it loads"}'],
+  ])("reads no verdict from an envelope result that %s", (_case, afterwards) => {
+    const wrapped = JSON.stringify({ type: "result", result: `I looked.\n{"status":"fail","summary":"no score"}\n${afterwards}` });
+
+    expect(() => extractJsonFromHermesOutput(wrapped, { requiredKeys: ["status", "summary"] })).toThrow();
+    expect(() => extractJsonFromHermesOutput(wrapped, { requiredKeys: ["status"] })).toThrow();
+  });
+
   it("prefers the final-response verdict over an HTTP status dumped on stderr", () => {
     const stdout = [
       "🎯 FINAL RESPONSE:",

@@ -4,7 +4,7 @@
  * place they record to is written into the scripts themselves.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** Answers a judge session, and also a state detection. */
@@ -23,9 +23,26 @@ const ENDINGS = {
       .then(taken => print(JSON.stringify({ status: "pass", summary: taken.evidenceRefs.join() })));`,
 };
 
-function cliSource({ name, dir, ending, sandboxStatus }) {
+/**
+ * A `codex sandbox` that runs what it is given, without the caller's environment.
+ * What it closes, it closes by pointing the command at something that is not there.
+ */
+function sandboxSource(closes) {
+  return `{
+    const closed = {
+      home: arg => arg === ${JSON.stringify(homedir())} ? "/nonexistent" : arg,
+      network: arg => arg.startsWith('{"host"') ? '{"path":"/nonexistent"}' : arg,
+      sockets: arg => arg.startsWith('{"path"') ? '{"path":"/nonexistent"}' : arg,
+    };
+    const command = process.argv.slice(process.argv.indexOf("--") + 1);
+    const [program, ...args] = ${JSON.stringify(closes)}.reduce((given, what) => given.map(closed[what]), command);
+    process.exit(require("node:child_process").spawnSync(program, args, { env: { PATH: "/usr/bin:/bin" } }).status);
+  }`;
+}
+
+function cliSource({ name, dir, ending, sandbox }) {
   return `#!${process.execPath}
-if (process.argv[2] === "sandbox") process.exit(${sandboxStatus});
+if (process.argv[2] === "sandbox") ${Array.isArray(sandbox) ? sandboxSource(sandbox) : `process.exit(${sandbox});`}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const print = text => process.stdout.write(${name === "claude" ? `JSON.stringify({ type: "result", result: text })` : "text"});
 let stdin = "";
@@ -46,7 +63,8 @@ function agentBrowserSource({ dir, attaches }) {
   return `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
-const record = JSON.stringify({
+if (process.argv[2] === "--version") process.exit(0);
+const record =JSON.stringify({
   args: process.argv.slice(2), cdp: process.env.AGENT_BROWSER_CDP,
   policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
 });
@@ -71,9 +89,10 @@ function isAlive(pid) {
 /**
  * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null }} [endings]
  *   how each program ends; null leaves it uninstalled
- * @param {number} [sandboxStatus] how `codex sandbox` exits; 10 says that the sandbox holds
+ * @param {number | Array<"home" | "network" | "sockets">} [sandbox] how `codex sandbox` exits, where 10
+ *   says that the sandbox holds, or what it closes for a command that it really runs
  */
-export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}, sandboxStatus = 10) {
+export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}, sandbox = 10) {
   // Short names: a socket's whole path has to fit into about 100 bytes.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cli-")));
   const bin = join(dir, "bin");
@@ -84,7 +103,7 @@ export function installFakeClis({ claude = "answer", codex = "answer", agentBrow
   symlinkSync(process.execPath, join(bin, "node"));
   const install = (name, source) => writeFileSync(join(bin, name), source, { mode: 0o755 });
   for (const [name, ending] of Object.entries({ claude, codex })) {
-    if (ending) install(name, cliSource({ name, dir, ending, sandboxStatus }));
+    if (ending) install(name, cliSource({ name, dir, ending, sandbox }));
   }
   if (agentBrowser) install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches" }));
 

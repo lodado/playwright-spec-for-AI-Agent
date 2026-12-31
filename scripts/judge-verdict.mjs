@@ -36,6 +36,7 @@ const CAUSE_PRIORITY = [
 
 const CHECK_RESULTS = new Set(["pass", "fail", "skip", "manual_review"]);
 const STATUSES = new Set(["pass", "fail", "manual_review"]);
+const DEFECTS = new Set(["PRODUCT_DEFECT", "HARNESS_DEFECT"]);
 const SKIP_REASONS = new Set(["not-applicable", "blocked"]);
 const CONFIDENCES = new Set(["high", "medium", "low"]);
 const SEVERITY = { pass: 0, manual_review: 1, fail: 2 };
@@ -596,12 +597,12 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
  * A session whose only finding is that its test does not apply to this account
  * says nothing about the page, unless it calls the page a failure or blames a
  * defect all the same. Any other skip means the session could not do its work,
- * so it still counts.
+ * so it still counts. A status nobody defined may mean anything, a failure too.
  */
 function isNotApplicable({ raw, checks }) {
   const reported = Array.isArray(raw.checks) ? raw.checks : [];
-  const blamesDefect = [raw, ...reported].some(claim => claim?.cause === "PRODUCT_DEFECT" || claim?.cause === "HARNESS_DEFECT");
-  return raw.status !== "fail" && !blamesDefect
+  const blamesDefect = [raw, ...reported].some(claim => DEFECTS.has(normalizeCause(claim?.cause, { result: "skip" })));
+  return STATUSES.has(raw.status) && raw.status !== "fail" && !blamesDefect
     && checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
 }
 

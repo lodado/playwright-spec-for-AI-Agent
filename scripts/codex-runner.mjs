@@ -101,6 +101,12 @@ export const CODEX_SANDBOX_PROBLEMS = {
     message: "commands codex runs can reach the network, and with it the signed-in browser past the runner's guards",
     hint: `Update Codex: this limit needs its network proxy. ${USE_CLAUDE}`,
   },
+  // Codex's Linux sandbox closes all Unix sockets, or with a setting it calls
+  // dangerous none of them. None would open a way past the runner's guards.
+  "sockets closed": {
+    message: "commands codex runs cannot reach the runner's browser",
+    hint: `Codex allows single sockets on macOS only. On Linux, judge with another adapter. ${USE_CLAUDE}`,
+  },
   unknown: {
     message: "Codex's sandbox could not be checked",
     hint: `Update Codex: the check needs \`codex sandbox\`. ${USE_CLAUDE}`,
@@ -129,9 +135,9 @@ export async function probeCodexSandbox() {
       // exec`, `codex sandbox` does not hand its environment on.
       const script = [
         `QA_AGENT_BROWSER="$7" "$1" "$2" --version >/dev/null 2>&1 || exit 11`,
-        `"$1" -e "$4" "$5" >/dev/null 2>&1 || exit 11`,
         `ls "$3" >/dev/null 2>&1 && exit 12`,
         `"$1" -e "$4" "$6" >/dev/null 2>&1 && exit 13`,
+        `"$1" -e "$4" "$5" >/dev/null 2>&1 || exit 14`,
         "exit 10",
       ].join("\n");
       const { status, error } = await runProcess(codexCli.command, [
@@ -140,7 +146,7 @@ export async function probeCodexSandbox() {
         REACHES, JSON.stringify({ path: socket }), JSON.stringify({ host: "127.0.0.1", port }), agentBrowser,
       ], { cwd: workspace.cwd, env: agentEnv(codexCli, workspace), timeoutMs: PROBE_TIMEOUT_MS, signal });
       if (error?.code === "ENOENT") return "not installed";
-      return { 10: "ok", 11: "tools blocked", 12: "home readable", 13: "network open" }[status] ?? "unknown";
+      return { 10: "ok", 11: "tools blocked", 12: "home readable", 13: "network open", 14: "sockets closed" }[status] ?? "unknown";
     } finally {
       network.close();
     }

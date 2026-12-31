@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeAdapter, runAgentAsync } from "../ai-agent-adapter.mjs";
-import { closedInside, installRoot } from "../codex-runner.mjs";
+import { closedInside, installRoot, probeCodexSandbox } from "../codex-runner.mjs";
 import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
 import { installFakeClis } from "./fake-ai-cli.mjs";
 
@@ -21,8 +21,8 @@ let fake: ReturnType<typeof installFakeClis>;
 const installed: Array<typeof fake> = [];
 
 /** Puts the fake programs on PATH and selects the adapter. */
-function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}, sandboxStatus?: number) {
-  fake = installFakeClis(endings, sandboxStatus);
+function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}, sandbox?: Parameters<typeof installFakeClis>[1]) {
+  fake = installFakeClis(endings, sandbox);
   installed.push(fake);
   for (const [name, value] of Object.entries(fake.env)) vi.stubEnv(name, value);
   vi.stubEnv("QA_AI_ADAPTER", adapter);
@@ -241,6 +241,7 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
     ["starts no tools", 11, "cannot start"],
     ["shows the home folder", 12, "home folder"],
     ["leaves the network open", 13, "network"],
+    ["closes the runner's sockets", 14, "cannot reach the runner's browser"],
     ["is unknown to this version of codex", 2, "could not be checked"],
   ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message) => {
     use("codex", {}, status);
@@ -251,6 +252,17 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
 
     expect(fake.wasCalled("codex")).toBe(false);
     expect(fake.leftovers()).toEqual({ started: 0, folders: [], processes: [] });
+  });
+
+  it.each<[string, Array<"home" | "network" | "sockets">, string]>([
+    ["nothing", [], "home readable"],
+    ["the home folder only", ["home"], "network open"],
+    ["the home folder and the network", ["home", "network"], "ok"],
+    ["the runner's sockets as well, as Codex does on Linux", ["home", "network", "sockets"], "sockets closed"],
+  ])("to be checked by really running commands in it: one that closes %s", async (_case, closes, found) => {
+    use("codex", {}, closes);
+
+    expect(await probeCodexSandbox()).toBe(found);
   });
 
   it("to be a sandbox without network and without writes in a text stage", async () => {

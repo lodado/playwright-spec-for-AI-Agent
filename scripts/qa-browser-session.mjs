@@ -144,6 +144,34 @@ function normalizeOrigins(origins) {
   );
 }
 
+function originOf(address) {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tabs a capture may use. An agent can open a tab with a text of its own
+ * choice, and a capture is what its quotes are checked against. Without a list
+ * of origins there is nothing to tell the tabs apart by.
+ */
+function siteTabs(context, allowedOrigins) {
+  const allowed = normalizeOrigins(allowedOrigins);
+  if (allowed.size === 0) return context;
+  return { pages: () => context.pages().filter(page => allowed.has(originOf(page.url()))) };
+}
+
+/** Sites open in the operator's browser that the run has no business with. */
+function otherSites(browser, allowedOrigins) {
+  const allowed = normalizeOrigins(allowedOrigins);
+  if (allowed.size === 0) return [];
+  const open = browser.contexts().flatMap(context => context.pages()).map(page => page.url())
+    .filter(address => /^https?:/i.test(address)).map(originOf);
+  return [...new Set(open)].filter(origin => !allowed.has(origin));
+}
+
 function isMainFrameNavigation(request) {
   try {
     return request.isNavigationRequest() && !request.frame().parentFrame();
@@ -340,7 +368,7 @@ async function launchIntoProfile(profileDir, {
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      context,
+      siteTabs(context, allowedOrigins),
       evidenceDir,
       captureLabel
     );
@@ -453,6 +481,16 @@ export async function connectExistingBrowser({
     );
   }
 
+  // The agent could read them, and what they do in the background would count
+  // against the page under test.
+  const others = otherSites(browser, allowedOrigins);
+  if (others.length > 0) {
+    await browser.close();
+    throw new EnvironmentError(`The browser at ${cdpUrl} has tabs open on other sites: ${others.join(", ")}.`, {
+      hint: "Close them, or start a browser for QA only. Sign in to the site under test there, and leave no other tab open.",
+    });
+  }
+
   const context = browser.contexts()[0] ?? (await browser.newContext());
   if (allowedOrigins.length > 0 || blockMutations) {
     try {
@@ -482,7 +520,7 @@ export async function connectExistingBrowser({
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      context,
+      siteTabs(context, allowedOrigins),
       evidenceDir,
       captureLabel
     );

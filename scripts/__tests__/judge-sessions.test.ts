@@ -126,6 +126,9 @@ describe("decideSessions as a session that skipped its test", () => {
     ["session", { cause: "PRODUCT_DEFECT" }, {}],
     ["session", { cause: "HARNESS_DEFECT" }, {}],
     ["check", {}, { cause: "PRODUCT_DEFECT" }],
+    ["session, in its own spelling,", { cause: " product_defect" }, {}],
+    ["check, in its own spelling,", {}, { cause: "Harness_Defect " }],
+    ["status, in its own spelling,", { status: "FAIL", cause: undefined }, {}],
   ])("to be manual_review when the %s blames a defect while calling its test not applicable", (_who, raw, check) => {
     const blames = session(
       BADGE,

@@ -233,7 +233,7 @@ describe("runAgentInBrowser as a session in a browser the run rents", () => {
 
 describe("untilStopped as a run that somebody stops", () => {
   it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]])("to be stopped by a %s that arrives while the last browser closes", async (name, exitCode) => {
-    const run = untilStopped({ capabilities: { ...TOOL_CLI, blocksEventLoop: false } }, async () => {
+    const run = untilStopped(runFor({ ...TOOL_CLI, blocksEventLoop: false }), async () => {
       process.emit(name as NodeJS.Signals, name as NodeJS.Signals);
       return "a verdict";
     });

@@ -8,6 +8,8 @@
 import { spawn } from "node:child_process";
 import { SIGNAL_EXIT_CODES } from "./errors.mjs";
 
+const TERMINAL_GRACE_MS = 500;
+
 /**
  * @param {string[]} args the script and its arguments
  * @returns {Promise<{ status: number | null, signal: string | null, error?: Error, stoppedBy: string | null }>}
@@ -18,12 +20,16 @@ export function runStageProcess(args) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, args, { stdio: "inherit" });
     let stoppedBy = null;
+    let late;
     const onSignal = name => {
       stoppedBy = name;
-      // Ctrl+C in a terminal reaches the whole process group by itself.
-      if (name !== "SIGINT" || !process.stdin.isTTY) child.kill(name);
+      // Ctrl+C in a terminal reaches the stage by itself, `kill -INT` does not.
+      // They look the same here, so a stage still at work after a moment gets it.
+      if (name === "SIGINT" && process.stdin.isTTY) late ??= setTimeout(() => child.kill(name), TERMINAL_GRACE_MS);
+      else child.kill(name);
     };
     const finish = result => {
+      clearTimeout(late);
       for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.removeListener(name, onSignal);
       resolve({ ...result, stoppedBy });
     };

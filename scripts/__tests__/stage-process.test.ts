@@ -26,7 +26,11 @@ describe("runStageProcess as a stage that ends by itself", () => {
 });
 
 describe("runStageProcess as a run whose parent alone is told to stop", () => {
-  it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("to be a stage that got the %s too, and a parent that waited for it", async (signal) => {
+  it.each([
+    ["SIGINT", false], ["SIGTERM", false], ["SIGHUP", false],
+    // `kill -INT` from another terminal looks like Ctrl+C, which the stage would have got by itself.
+    ["SIGINT", true],
+  ] as const)("to be a stage that got the %s too, and a parent that waited for it (in a terminal: %s)", async (signal, inTerminal) => {
     const stage = script("stage.mjs", `
       process.on("${signal}", () => { console.log("the stage cleaned up"); process.exit(7); });
       setInterval(() => {}, 1000);
@@ -34,6 +38,7 @@ describe("runStageProcess as a run whose parent alone is told to stop", () => {
     `);
     const parent = script("parent.mjs", `
       import { runStageProcess } from ${JSON.stringify(MODULE)};
+      Object.defineProperty(process.stdin, "isTTY", { value: ${inTerminal} });
       console.log(JSON.stringify(await runStageProcess([${JSON.stringify(stage)}])));
     `);
     const child = spawn(process.execPath, [parent], { stdio: ["ignore", "pipe", "inherit"] });

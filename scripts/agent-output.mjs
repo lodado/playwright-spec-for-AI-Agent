@@ -97,30 +97,56 @@ function findObjectEnd(source, start) {
   return -1;
 }
 
+/** The OUTERMOST brace blocks of a text, in order. */
+function outermostBlocks(surface) {
+  const blocks = [];
+  for (let start = 0; start < surface.length; start += 1) {
+    if (surface[start] !== "{") continue;
+    const end = findObjectEnd(surface, start);
+    if (end === -1) continue;
+    blocks.push({ index: start, text: surface.slice(start, end + 1) });
+    start = end;
+  }
+  return blocks;
+}
+
 /**
  * Candidates from one surface, latest position first. Only OUTERMOST objects
  * are collected: an inner `{"status":429}` inside a larger envelope must never
  * outrank the envelope that contains it.
  */
 function collectCandidates(surface) {
-  const found = [];
+  const found = outermostBlocks(surface);
   for (const match of surface.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
     found.push({ index: match.index ?? 0, text: match[1] });
-  }
-  for (let start = 0; start < surface.length; start += 1) {
-    if (surface[start] !== "{") continue;
-    const end = findObjectEnd(surface, start);
-    if (end === -1) continue;
-    found.push({ index: start, text: surface.slice(start, end + 1) });
-    start = end;
   }
   return found.sort((a, b) => b.index - a.index).map(entry => entry.text);
 }
 
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The one object a text answer ends with, or null. With a second object, or
+ * with a sentence after it, nobody can tell which part is the answer.
+ */
+function closingObject(answer) {
+  const objects = outermostBlocks(answer).filter(block => isJson(block.text));
+  const [object] = objects;
+  const isLast = objects.length === 1 && /^\s*(```)?\s*$/.test(answer.slice(object.index + object.text.length));
+  return isLast ? object.text : null;
+}
+
 /**
  * The objects a candidate may stand for: itself or what its envelope holds,
- * and then any object inside an envelope's text answer. A model that writes a
- * sentence before its JSON still gave an answer.
+ * and then the object an envelope's text answer ends with. A model that writes
+ * a sentence before its JSON still gave an answer.
  */
 function* answersIn(candidate) {
   let parsed;
@@ -131,7 +157,8 @@ function* answersIn(candidate) {
   }
   yield unwrapAgentEnvelope(parsed);
   if (typeof parsed?.result === "string") {
-    for (const inner of collectCandidates(parsed.result)) yield* answersIn(inner);
+    const answer = closingObject(parsed.result);
+    if (answer) yield* answersIn(answer);
   }
 }
 

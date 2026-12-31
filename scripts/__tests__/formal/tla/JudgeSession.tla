@@ -6,7 +6,7 @@
 (* may arrive at any moment.                                               *)
 (*                                                                         *)
 (* Each action names the code it stands for. Files are under scripts/.     *)
-(* The six Boolean constants switch off one safeguard each; every one of   *)
+(* The seven Boolean constants switch off one safeguard each; every one of *)
 (* them must then produce a counterexample (see check.mjs).                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets

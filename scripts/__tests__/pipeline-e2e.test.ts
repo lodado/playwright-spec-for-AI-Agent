@@ -9,16 +9,19 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { verifyLedger } from "../qa-run-ledger.mjs";
 import { ledgerIo } from "./test-node-io.mjs";
 
@@ -50,8 +53,7 @@ function readJson(suffix: string) {
   return JSON.parse(readFileSync(artifact(suffix), "utf8"));
 }
 
-/** The real bin, in the throwaway project, offline. */
-function cli(args: string[], env: Record<string, string | undefined> = {}) {
+function cliEnv(env: Record<string, string | undefined>) {
   const childEnv: Record<string, string> = { ...process.env } as Record<string, string>;
   Object.assign(childEnv, {
     QA_AI_ADAPTER: "fixture",
@@ -64,9 +66,14 @@ function cli(args: string[], env: Record<string, string | undefined> = {}) {
     if (value === undefined) delete childEnv[key];
     else childEnv[key] = value;
   }
+  return childEnv;
+}
+
+/** The real bin, in the throwaway project, offline. */
+function cli(args: string[], env: Record<string, string | undefined> = {}) {
   const result = spawnSync(process.execPath, [BIN, ...args], {
     cwd: root,
-    env: childEnv,
+    env: cliEnv(env),
     encoding: "utf8",
   });
   return {
@@ -338,5 +345,85 @@ describe("artifacts a later stage reads back", () => {
     const show = cli(["show", `--page=${PAGE}`]);
     expect(show.stdout).not.toContain("Verdict: not run");
     expect(show.stdout).toMatch(/unreadable/i);
+  });
+});
+
+/** An agent CLI that reports its start to this test, and works until the test lets it answer. */
+async function installHeldAgent() {
+  const stages: number[] = [];
+  const held: ServerResponse[] = [];
+  let released = false;
+  let report = () => {};
+  const started = new Promise<void>(done => { report = done; });
+  const control = createServer((request, response) => {
+    stages.push(Number(request.headers["x-stage"]));
+    if (released) response.end();
+    else held.push(response);
+    report();
+  });
+  await new Promise<void>(listening => control.listen(0, "127.0.0.1", listening));
+  const { port } = control.address() as AddressInfo;
+  const agent = join(root, "agent.mjs");
+  writeFileSync(agent, `
+    await fetch("http://127.0.0.1:${port}/", { headers: { "x-stage": String(process.ppid) } });
+    console.log(JSON.stringify({ status: "pass", summary: "looked", checks: [] }));
+  `);
+  return {
+    // An agent that could use the runner's browser, and freezes the runner while it works.
+    env: { QA_AI_ADAPTER: "exec", QA_AGENT_AUTH: "cdp-attach", QA_AGENT_CMD: `${process.execPath} ${agent}` },
+    started,
+    /** The process that started each agent. */
+    stages,
+    release() {
+      released = true;
+      for (const response of held) response.end();
+    },
+    /** Ends agents that lost their run, too: their request fails. */
+    close() {
+      control.closeAllConnections();
+      control.close();
+    },
+  };
+}
+
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe("a run that somebody stops, as docker stop and most CI runners do it", () => {
+  let agent: Awaited<ReturnType<typeof installHeldAgent>>;
+  beforeEach(async () => { agent = await installHeldAgent(); });
+  afterEach(() => agent.close());
+
+  /** Starts the real command, and tells it alone to stop once its first agent works. */
+  async function stopOnceAnAgentWorks(args: string[], signal: NodeJS.Signals) {
+    const command = spawn(process.execPath, [BIN, ...args], { cwd: root, env: cliEnv(agent.env), stdio: "ignore" });
+    const ended = new Promise<number | null>(done => command.on("close", done));
+    await agent.started;
+    command.kill(signal);
+    return ended;
+  }
+
+  it("to end nightly and the stage it was running, not only the command", async () => {
+    expect(await stopOnceAnAgentWorks(["nightly", `--page=${PAGE}`], "SIGTERM")).toBe(143);
+
+    expect(agent.stages.map(isAlive)).toEqual([false]);
+  });
+
+  it.each([["SIGTERM", 143], ["SIGHUP", 129]] as const)("to start no other test's agent after a %s when the agent signs in by itself", async (signal, exitCode) => {
+    expect(cli(["spec-doc", `--page=${PAGE}`], { QA_FIXTURE_DIR: fixtureDir }).status).toBe(0);
+
+    const ended = stopOnceAnAgentWorks(["judge", `--page=${PAGE}`, "--credentials-in-prompt", "--non-interactive"], signal);
+    await agent.started;
+    agent.release();
+
+    expect(await ended).toBe(exitCode);
+    expect(agent.stages).toHaveLength(1);
+    expect(existsSync(artifact("hermes-judgment.json"))).toBe(false);
   });
 });

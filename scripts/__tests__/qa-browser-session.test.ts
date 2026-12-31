@@ -42,10 +42,12 @@ type FakePageOptions = {
   aria?: string;
   screenshotError?: Error;
   videoPath?: string;
+  url?: string;
 };
 
-function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath }: FakePageOptions) {
+function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath, url = "https://staging.test/" }: FakePageOptions) {
   return {
+    url: () => url,
     async goto() {},
     async screenshot({ path }: { path: string }) {
       if (screenshotError) throw screenshotError;
@@ -57,7 +59,7 @@ function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath }: Fa
   };
 }
 
-function fakeChromium(page: ReturnType<typeof fakePage>) {
+function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
   const calls: {
     launchOptions?: any;
     profileDir?: string;
@@ -70,7 +72,7 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
     routeError?: Error;
   } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [] };
   const context = {
-    pages: () => [page],
+    pages: () => pages,
     tracing: {
       async start() {},
       async stop({ path }: { path: string }) {
@@ -230,8 +232,8 @@ describe("operator login marker", () => {
 
 describe("runner-owned evidence", () => {
   async function launch(root: string, options: any = {}) {
-    const page = fakePage(options.page ?? {});
-    const { calls, chromium } = fakeChromium(page);
+    const pages: FakePageOptions[] = options.pages ?? [options.page ?? {}];
+    const { calls, chromium } = fakeChromium(...pages.map(fakePage));
     const session = await launchAuthenticatedBrowser({
       root,
       chromiumFactory: chromium,
@@ -287,6 +289,32 @@ describe("runner-owned evidence", () => {
 
     expect(write.outcome).toEqual(["abort:blockedbyclient"]);
     expect((await session.close()).violations).toContainEqual({ kind: "blocked-mutation", detail: "POST /api/save" });
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
+  });
+
+  it("captures the site under test only, not a tab an agent opened with text of its own", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { session } = await launch(root, {
+      pages: [{ url: "data:text/html,score 98", aria: "- text: score 98" }, { url: "https://staging.test/score", aria: "- text: score —" }],
+      session: { evidenceDir: join(root, "evidence"), allowedOrigins: ["https://staging.test"] },
+    });
+
+    const { ariaSnapshots, screenshots } = await session.close();
+
+    expect(screenshots).toHaveLength(1);
+    expect(ariaSnapshots.map((path: string) => readFileSync(path, "utf8"))).toEqual(["- text: score —"]);
+  });
+
+  it("refuses the operator's browser while a tab shows another site, and names the site only", async () => {
+    const { calls, chromium } = fakeChromium(
+      fakePage({}), fakePage({ url: "chrome://newtab/" }), fakePage({ url: "https://mail.example.net/inbox?user=me" }),
+    );
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3, message: expect.stringMatching(/other sites: https:\/\/mail\.example\.net\.$/) });
+
+    expect(calls.routeHandler).toBeUndefined();
     expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
   });
 

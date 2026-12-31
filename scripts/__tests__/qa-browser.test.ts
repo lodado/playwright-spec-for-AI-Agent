@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { refusalOf } from "../qa-browser.mjs";
@@ -89,4 +89,29 @@ describe("qa-browser as a way around the runner's action policy", () => {
       expect(refusalOf(line.split(" "))).toContain("only http and https");
     }
   );
+});
+
+describe("qa-browser as a command line in which a shell has put a variable's value", () => {
+  it.each([["an unknown command"], ["an option", "open"], ["an address", "open"]])("to be refused without a word of it, as %s", (what, ...before) => {
+    const value = { "an unknown command": "sk-value", "an option": "-sk-value", "an address": "x:sk-value" }[what] ?? "";
+
+    const refusal = refusalOf([...before, value]);
+
+    expect(refusal).toEqual(expect.any(String));
+    expect(refusal).not.toContain("sk-value");
+  });
+
+  it("to be refused when it would show a page where the home folder is", () => {
+    expect(refusalOf(["fill", "@e1", join(homedir(), "notes")])).toContain("home folder");
+  });
+});
+
+describe("qa-browser as a command started outside a run", () => {
+  it("to be an error, not a program that a writable folder offers under the same name", () => {
+    const { QA_AGENT_BROWSER: _unset, ...env } = process.env;
+
+    const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/qa-browser.mjs"), "snapshot"], { env, encoding: "utf8" });
+
+    expect({ status, stderr }).toEqual({ status: 2, stderr: expect.stringContaining("QA_AGENT_BROWSER") });
+  });
 });

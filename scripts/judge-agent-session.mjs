@@ -56,10 +56,22 @@ async function seedRunnerProfile({ page, targetUrl }) {
   return sessionCookies;
 }
 
+/** Whether each session gets a browser from this runner. Without one, the agent signs in by itself. */
+function opensRunnerBrowser({ adapter, attachUrl, preauthenticated, config }) {
+  return adapter.capabilities.auth === "cdp-attach" && Boolean(attachUrl || preauthenticated || !isAuthRequired(config));
+}
+
+/** Whether the agent works inside this process and stops everything else in it, a signal handler too. */
+function freezesRunner(run) {
+  const { adapter, cloud } = run;
+  const inChildProcess = cloud || (servesQaBrowserTools(adapter) && opensRunnerBrowser(run));
+  return adapter.capabilities.blocksEventLoop !== false && !inChildProcess;
+}
+
 /** The runner-owned browser of one session, or null for an adapter that brings its own. */
 async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations }) {
-  const { paths, adapter, config, preauthenticated, attachUrl } = run;
-  if (adapter.capabilities.auth !== "cdp-attach") return null;
+  const { paths, config, attachUrl } = run;
+  if (!opensRunnerBrowser(run)) return null;
   if (attachUrl) {
     // The operator's own browser, already signed in — the only path an
     // identity provider that blocks automated browsers leaves open. It records
@@ -67,7 +79,6 @@ async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations })
     return connectExistingBrowser({ cdpUrl: attachUrl, evidenceDir: paths.evidenceDir, label, allowedOrigins, blockMutations });
   }
   const isPublic = !isAuthRequired(config);
-  if (!preauthenticated && !isPublic) return null;
   return launchAuthenticatedBrowser({
     recordVideoDir: process.env.QA_RECORD_VIDEO ? paths.videosDir : null,
     evidenceDir: paths.evidenceDir,
@@ -84,11 +95,11 @@ async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations })
  *
  * Playwright closes its browsers on SIGTERM and lets the process live. Without
  * this the session would then fail for having no browser, which looks like a
- * flapping environment, and be retried. An adapter that freezes this process
+ * flapping environment, and be retried. An agent that freezes this process
  * keeps Node's default instead: the signal ends the run on the spot.
  */
-export async function untilStopped(adapter, work) {
-  if (adapter.capabilities.blocksEventLoop !== false && !servesQaBrowserTools(adapter)) return work(null);
+export async function untilStopped(run, work) {
+  if (freezesRunner(run)) return work(null);
   const stop = new AbortController();
   const onSignal = name => stop.abort(interruptedBy(name, "judge"));
   for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.on(name, onSignal);

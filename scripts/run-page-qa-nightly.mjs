@@ -325,19 +325,19 @@ async function deployGate(page, paths, specHash, ctx) {
     entry => entry?.kind === "deploy" && entry.page === page,
     { io: ledgerIo }
   );
-  const judgedBuildId = judgment?.stagingBuildId ?? lastDeploy?.buildId ?? null;
-  const judgedSpecHash = judgment?.specHash ?? lastDeploy?.specHash ?? null;
   const unchanged = Boolean(
     specHash &&
-      buildId === judgedBuildId &&
       judgment?.status === "pass" &&
-      judgedSpecHash === specHash &&
+      judgment.specHash === specHash &&
+      buildId === lastDeploy?.buildId &&
+      // Somebody's own run in this folder may have judged another target.
+      judgment.runId && judgment.runId === lastDeploy.runId &&
       // A corrected sentence asks a new question of the same build.
       judgment.specDocHash === readSpecDocHash(page)
   );
 
   if (!unchanged || ctx.options.forceJudge) return { skip: false, reason: "", deploy: { buildId, specHash } };
-  recordDeployEvent(paths, page, { buildId, specHash, judgeSkipped: true });
+  recordDeployEvent(paths, page, { buildId, specHash, runId: judgment.runId, judgeSkipped: true });
   return {
     skip: true,
     reason: `staging build ${buildId} already passed with this spec (--force-judge to re-judge)`,
@@ -402,7 +402,8 @@ async function runPage(page, ctx) {
     // Only a verdict says something about the build. Recorded before the judge
     // ran, a build whose judge broke would count as judged the next night.
     if (gate.deploy && (judgeExit === EXIT_OK || judgeExit === EXIT_VERDICT_FAIL)) {
-      recordDeployEvent(paths, page, { ...gate.deploy, judgeSkipped: false });
+      const runId = readJsonArtifact(paths.hermesJudgmentJson, "judgment")?.runId ?? null;
+      recordDeployEvent(paths, page, { ...gate.deploy, runId, judgeSkipped: false });
     }
 
     // Exit 1 is a verdict, not a broken run: the judge worked and the page
