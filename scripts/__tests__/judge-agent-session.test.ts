@@ -97,6 +97,7 @@ function request(overrides: Record<string, unknown> = {}) {
     maxTurns: 20,
     label: "dashboard-run-1",
     readOnly: true,
+    violations: [],
     plannedChecks: [{ checkId: "chk_a" }],
     options: { paths: {}, secrets: ["pw"], requiredKeys: ["status"], mode: "browse" },
     ...overrides,
@@ -173,7 +174,9 @@ describe("runAgentInBrowser as a CLI that freezes the runner while it works", ()
     writeFileSync(harPath, JSON.stringify({ log: { entries: [{ request: { method: "POST", url: `${ORIGIN}/api/save` } }] } }));
     mocks.launch.mockResolvedValue(browser({ harPath }));
 
-    const { violations } = await runAgentInBrowser(runFor(PLAIN_CLI), request());
+    const violations: Array<{ kind: string }> = [];
+
+    await runAgentInBrowser(runFor(PLAIN_CLI), request({ violations }));
 
     expect(mocks.launch.mock.calls[0][0]).toMatchObject({ allowedOrigins: [], blockMutations: false });
     expect(violations.map(violation => violation.kind)).toEqual(["unexpected-mutation"]);

@@ -221,14 +221,11 @@ export function buildBrowseHermesQuery({
 
 /**
  * Settle the account state before the plan is built, in the same signed-in
- * browser the judged sessions get. The state is null when there is nothing to
- * choose between, or when the detector could not tell — the caller then judges
- * every scenario, which is the old behaviour and the safe direction to fail in.
- *
- * @returns {Promise<{ accountState: any, violations: any[] }>} the violations are
- *   what the detecting agent did to the page, held against the run like a judge's
+ * browser the judged sessions get. Returns null when there is nothing to choose
+ * between, or when the detector could not tell — the caller then judges every
+ * scenario, which is the old behaviour and the safe direction to fail in.
  */
-async function detectAccountState(run, { readOnly, login, remoteSession }) {
+async function detectAccountState(run, { readOnly, login, violations, remoteSession }) {
   const { page, paths, targetUrl, config, adapter, preauthenticated, runId } = run;
   const override = parseStateOverride(run.argv);
   const resolved = resolveSpecForJudge(paths, page);
@@ -236,10 +233,10 @@ async function detectAccountState(run, { readOnly, login, remoteSession }) {
   const expected = config.expectedAccountState || null;
 
   if (override) {
-    return { accountState: { state: override, expected, mismatch: false, source: "flag", evidence: "" }, violations: [] };
+    return { state: override, expected, mismatch: false, source: "flag", evidence: "" };
   }
   // One state is not a choice, and choosing badly costs more than the scoping saves.
-  if (scenarioIds.length < 2) return { accountState: null, violations: [] };
+  if (scenarioIds.length < 2) return null;
 
   const query = buildStateDetectionQuery({
     targetUrl,
@@ -250,13 +247,13 @@ async function detectAccountState(run, { readOnly, login, remoteSession }) {
   });
 
   let detection;
-  let violations = [];
   try {
-    const outcome = await login.signedInFor(() => runAgentInBrowser(run, {
+    const { raw } = await login.signedInFor(() => runAgentInBrowser(run, {
       query,
       maxTurns: adapter.capabilities.supportsMaxTurns ? DETECT_MAX_TURNS : null,
       label: `${paths.slug}-${runId}-state`,
       readOnly,
+      violations,
       remoteSession,
       options: {
         // Its own artifacts: the judge call that follows writes to the same page
@@ -271,14 +268,13 @@ async function detectAccountState(run, { readOnly, login, remoteSession }) {
         mode: "browse",
       },
     }));
-    violations = outcome.violations;
-    detection = normalizeStateDetection(outcome.raw, { scenarioIds });
+    detection = normalizeStateDetection(raw, { scenarioIds });
   } catch (error) {
     if (isInterrupted(error)) throw error;
     // Detection is an optimisation. Losing it costs one session per test of the
     // other states, not correctness.
     console.warn(`State detection failed, judging every scenario: ${error.message}`);
-    return { accountState: null, violations };
+    return null;
   }
 
   const reconciled = reconcileState(detection, expected);
@@ -296,15 +292,12 @@ async function detectAccountState(run, { readOnly, login, remoteSession }) {
     console.warn(
       `Account state undetermined (${detection.reasons.join("; ") || "no reason given"}) — judging every scenario.`
     );
-    return { accountState: null, violations };
+    return null;
   }
   console.log(
     `Account state: ${reconciled.state}${reconciled.expected ? ` (expected ${reconciled.expected})` : ""} — ${detection.evidence}`
   );
-  return {
-    accountState: { ...reconciled, source: "detected", evidence: detection.evidence },
-    violations,
-  };
+  return { ...reconciled, source: "detected", evidence: detection.evidence };
 }
 
 /**
@@ -394,7 +387,7 @@ function sessionSuffix(plan, index) {
  * retried alone; one that stays broken ends the run, because a page judged in
  * part has no verdict.
  */
-async function runJudgeSessions(run, plan, { login, remoteSession }) {
+async function runJudgeSessions(run, plan, { login, violations, remoteSession }) {
   const { paths, runId } = run;
   const finished = [];
   clearSessionFiles(paths);
@@ -408,6 +401,7 @@ async function runJudgeSessions(run, plan, { login, remoteSession }) {
         label: `${paths.slug}-${runId}${suffix}`,
         readOnly: plan.readOnly,
         plannedChecks: judgeSession.plannedChecks,
+        violations,
         remoteSession,
         options: {
           paths: sessionFiles(paths, suffix),
@@ -688,9 +682,13 @@ async function judgeInSession(run) {
       await authenticateRemoteSession(run, remoteSession, state);
     }
     const login = createAdapterLogin(run);
-    const { accountState, violations } = await detectAccountState(run, {
+    // One list for the whole run: a session that failed or was retried may
+    // already have written to staging, and a later clean one does not undo that.
+    const violations = [];
+    const accountState = await detectAccountState(run, {
       readOnly: preflightPlan.readOnly,
       login,
+      violations,
       remoteSession,
     });
     const plan = prepareJudgePlan(judgePlanInputs(run, accountState?.state ?? null));
@@ -714,11 +712,11 @@ async function judgeInSession(run) {
         "Using the pre-authenticated browser session (session validity is not verified before the run)."
       );
     }
-    const sessions = await runJudgeSessions(run, plan, { login, remoteSession });
+    const sessions = await runJudgeSessions(run, plan, { login, violations, remoteSession });
     result = {
       sessions,
       runnerEvidence: mergeRunnerEvidence(sessions.map(session => session.runnerEvidence)),
-      violations: [...violations, ...sessions.flatMap(session => session.violations)],
+      violations,
     };
     return { plan, result, accountState };
   } finally {

@@ -125,11 +125,14 @@ export function createAdapterLogin(run) {
  * @param {any} run the resolved judge run
  * @param {{ query: string, maxTurns: number | null, label: string, readOnly: boolean,
  *   options: { paths: any, secrets: string[], requiredKeys: string[], mode: string },
- *   plannedChecks?: any[] | null, remoteSession?: any }} request `plannedChecks` are the
- *   checks the agent may file checkpoints for; null serves it no checkpoint tools
- * @returns {Promise<{ raw: any, runnerEvidence: any, violations: any[] }>}
+ *   violations: any[], plannedChecks?: any[] | null, remoteSession?: any }} request
+ *   `violations` receives what the agent did against the rules, also when the session
+ *   fails: a write that reached staging counts even if no answer came back.
+ *   `plannedChecks` are the checks the agent may file checkpoints for; null serves it
+ *   no checkpoint tools
+ * @returns {Promise<{ raw: any, runnerEvidence: any }>}
  */
-export async function runAgentInBrowser(run, { query, maxTurns, label, readOnly, options, plannedChecks = null, remoteSession = null }) {
+export async function runAgentInBrowser(run, { query, maxTurns, label, readOnly, options, violations, plannedChecks = null, remoteSession = null }) {
   const { adapter, paths, allowedOrigins } = run;
   // Live `context.route` interception needs this process's event loop. An
   // adapter that uses the runner's browser tools runs in a child process and
@@ -177,13 +180,12 @@ export async function runAgentInBrowser(run, { query, maxTurns, label, readOnly,
         if (previousCdp === undefined) delete process.env.BROWSER_CDP_URL;
         else process.env.BROWSER_CDP_URL = previousCdp;
         runnerEvidence = await session.close();
+        violations.push(...(runnerEvidence.violations ?? []));
+        if (!liveInterception && runnerEvidence.harPath) {
+          violations.push(...inspectRecordedHar(runnerEvidence.harPath, { allowedOrigins, readOnly }));
+        }
       }
     }
   }
-
-  const violations = [...(runnerEvidence?.violations ?? [])];
-  if (!liveInterception && runnerEvidence?.harPath) {
-    violations.push(...inspectRecordedHar(runnerEvidence.harPath, { allowedOrigins, readOnly }));
-  }
-  return { raw, runnerEvidence, violations };
+  return { raw, runnerEvidence };
 }

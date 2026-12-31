@@ -1024,6 +1024,23 @@ describe("a page whose tests belong to different account states", () => {
     expect(events.filter(event => event === "open")).toHaveLength(events.filter(event => event === "close").length);
   });
 
+  it("holds against the run what a detection did before it failed", async () => {
+    const offOrigin = { kind: "off-origin-navigation", detail: "https://elsewhere.test/" };
+    const launch = mocks.launchAuthenticatedBrowser.getMockImplementation()!;
+    mocks.launchAuthenticatedBrowser.mockImplementationOnce(async () => {
+      const session = await launch();
+      session.evidence.violations = [offOrigin];
+      return session;
+    });
+    agent(() => { throw new EnvironmentError("no answer"); });
+
+    expect(await main(ARGV)).toBe(1);
+
+    const judgment = readJudgment();
+    expect(judgment).toMatchObject({ status: "fail", cause: "HARNESS_DEFECT" });
+    expect(judgment.summary).toContain(offOrigin.kind);
+  });
+
   it("stops the run when it is interrupted during the detection", async () => {
     agent(() => { throw new EnvironmentError("interrupted by SIGINT", { exitCode: 130 }); });
 
