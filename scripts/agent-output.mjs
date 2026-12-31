@@ -297,6 +297,15 @@ export function writeAgentQueryArtifact(paths, query, secrets = []) {
   return queryPath;
 }
 
+const REASON_CHARS = 1000;
+
+/** The end of what a failed CLI printed. Codex repeats the whole prompt first, and the reason comes last. */
+function lastLines(text) {
+  if (text.length <= REASON_CHARS) return text;
+  const end = text.trimEnd().slice(-REASON_CHARS);
+  return `…\n${end.slice(end.indexOf("\n") + 1)}`;
+}
+
 /**
  * Post-spawn handling shared by every CLI-backed adapter.
  *
@@ -362,7 +371,7 @@ export function finalizeAgentRun(
 
   if (result.status !== 0) {
     throw new EnvironmentError(
-      `${adapterLabel} failed (exit ${result.status}): ${redactSensitiveText(stderr || stdout || "no output", secrets)}${where}`
+      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(stderr || stdout || "no output", secrets))}${where}`
     );
   }
 

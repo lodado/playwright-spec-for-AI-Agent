@@ -2,8 +2,8 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractAgentJson } from "../agent-output.mjs";
-import { AgentOutputError } from "../errors.mjs";
+import { extractAgentJson, finalizeAgentRun } from "../agent-output.mjs";
+import { AgentOutputError, EnvironmentError } from "../errors.mjs";
 import {
   buildHermesAgentArgs,
   extractHermesFinalResponseText,
@@ -277,6 +277,21 @@ describe("unwrapHermesEnvelope", () => {
         result: '{"spec":{},"livePlan":"x","changes":[]}',
       }),
     ).toMatchObject({ spec: {}, livePlan: "x" });
+  });
+});
+
+describe("finalizeAgentRun as a CLI that repeats its prompt before the reason it failed", () => {
+  const failed = (stderr: string) => () => finalizeAgentRun({ status: 1, stdout: "", stderr } as never, { adapterLabel: "Codex CLI" });
+  const reason = "ERROR: You've hit your usage limit.";
+
+  it("to be the last lines only, from the start of a line", () => {
+    const prompt = `${"p".repeat(99)}\n`.repeat(150);
+
+    expect(failed(prompt + reason)).toThrow(new EnvironmentError(`Codex CLI failed (exit 1): …\n${`${"p".repeat(99)}\n`.repeat(9)}${reason}`));
+  });
+
+  it("to be everything when it is short", () => {
+    expect(failed(`prompt\n${reason}`)).toThrow(new EnvironmentError(`Codex CLI failed (exit 1): prompt\n${reason}`));
   });
 });
 
