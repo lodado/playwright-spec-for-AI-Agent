@@ -11,6 +11,7 @@ import {
   EnvironmentError,
   EXIT_OK,
   EXIT_VERDICT_FAIL,
+  isInterrupted,
 } from "./errors.mjs";
 import { decideSessions, listRunnerFiles } from "./judge-verdict.mjs";
 
@@ -189,7 +190,7 @@ export async function executeWithRetries(attempt, { onRetry }) {
             : null;
       // On exhaustion the last real failure is what propagates — never a
       // synthesised "final attempt" verdict.
-      if (!kind || budget[kind] <= 0) throw error;
+      if (!kind || isInterrupted(error) || budget[kind] <= 0) throw error;
       budget[kind] -= 1;
       onRetry({ attempt: number, reason: kind, error: error.message });
     }

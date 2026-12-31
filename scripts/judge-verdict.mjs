@@ -545,6 +545,14 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
       }
     }
 
+    // "Not applicable" takes a test out of the verdict, so it has to be shown on
+    // the page like a pass. Without that it is a skip nobody explained.
+    let skipReason = result === "skip" && SKIP_REASONS.has(check?.skipReason) ? check.skipReason : null;
+    if (skipReason === "not-applicable" && evidenceRefs.length === 0) {
+      skipReason = null;
+      floorNotes.push(`"${item}" was called not applicable without citing concrete evidence`);
+    }
+
     return {
       ...(checkId ? { checkId } : {}),
       item,
@@ -555,18 +563,18 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
       evidenceRefs: evidenceRefs.length ? evidenceRefs : checkpointRefs,
       ...(requiredUploads.length ? { uploadRefs } : {}),
       ...(demotedFrom ? { demotedFrom } : {}),
-      ...(result === "skip" && SKIP_REASONS.has(check?.skipReason) ? { skipReason: check.skipReason } : {}),
+      ...(skipReason ? { skipReason } : {}),
     };
   });
 }
 
 /**
  * A session whose only finding is that its test does not apply to this account
- * says nothing about the page. Any other skip — and a skip that gives no reason
- * — means the session could not do its work, so its own status still counts.
+ * says nothing about the page, unless it calls the page a failure all the same.
+ * Any other skip means the session could not do its work, so it still counts.
  */
-function isNotApplicable(checks) {
-  return checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
+function isNotApplicable({ raw, checks }) {
+  return raw.status !== "fail" && checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
 }
 
 /**
@@ -587,7 +595,7 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
     plannedChecks: session.plannedChecks ?? [],
     checks: normalizeSessionChecks({ ...session, raw: session.raw ?? {} }, evidenceOptions, floorNotes),
   }));
-  const applicable = reports.filter(report => !isNotApplicable(report.checks));
+  const applicable = reports.filter(report => !isNotApplicable(report));
   const counted = applicable.length ? applicable : reports;
 
   const plannedChecks = reports.flatMap(report => report.plannedChecks);
@@ -605,15 +613,15 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
   const coverage = buildCoverage(plannedChecks, checks);
   const uniqueViolations = dedupeViolations(violations);
 
-  // A run where nothing was actually executed (all skip, e.g. login failure)
+  // A session where nothing was actually executed (all skip, e.g. login failure)
   // must never report green — same principle as pytest exit code 5 / Playwright
   // "no tests found".
-  const executed = checks.filter(check => check.result !== "skip");
-  if (executed.length === 0) floorNotes.push("no check was executed");
+  const idle = counted.filter(report => report.checks.every(check => check.result === "skip"));
+  if (idle.length === counted.length) floorNotes.push("no check was executed");
+  else if (idle.length) floorNotes.push(`not executed: ${idle.map(plannedNames).join(", ")}`);
   let derived = checks.some(check => check.result === "fail")
     ? "fail"
-    : checks.some(check => check.result === "manual_review") ||
-        executed.length === 0
+    : checks.some(check => check.result === "manual_review") || idle.length
       ? "manual_review"
       : "pass";
 
@@ -684,14 +692,15 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
   };
 }
 
+function plannedNames({ plannedChecks }) {
+  return plannedChecks.map(planned => (typeof planned === "string" ? planned : planned.item)).join(", ");
+}
+
 /** One session keeps its own words; several are told apart by their check. */
 function joinSessionTexts(reports, read) {
   if (reports.length === 1) return String(read(reports[0].raw));
   return reports
-    .map(({ raw, plannedChecks }) => ({
-      name: plannedChecks.map(planned => (typeof planned === "string" ? planned : planned.item)).join(", "),
-      text: String(read(raw)).trim(),
-    }))
+    .map(report => ({ name: plannedNames(report), text: String(read(report.raw)).trim() }))
     .filter(({ text }) => text)
     .map(({ name, text }) => `${name}: ${text}`)
     .join("\n");

@@ -67,7 +67,6 @@ vi.mock("../resolve-spec-for-judge.mjs", () => ({
 }));
 
 import { buildBrowseHermesQuery, main } from "../run-hermes-page-judge.mjs";
-import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
 
 const SPEC = {
   scenarios: [
@@ -247,19 +246,6 @@ function sessionStub(evidence: Record<string, unknown> = {}) {
     evidence: captured,
   };
 }
-
-describe("runner-owned checkpoint tools", () => {
-  it("to be: served to Hermes and to an exec CLI attached to the runner browser", () => {
-    expect(servesQaBrowserTools({ name: "hermes", capabilities: { auth: "cdp-attach" } })).toBe(true);
-    expect(servesQaBrowserTools({ name: "exec", capabilities: { auth: "cdp-attach" } })).toBe(true);
-  });
-
-  it("to be: withheld from adapters that drive their own browser or run in-process", () => {
-    expect(servesQaBrowserTools({ name: "exec", capabilities: { auth: "credentials-in-prompt" } })).toBe(false);
-    expect(servesQaBrowserTools({ name: "aside", capabilities: { auth: "self-prelogin" } })).toBe(false);
-    expect(servesQaBrowserTools({ name: "stagehand", capabilities: { auth: "cdp-attach" } })).toBe(false);
-  });
-});
 
 describe("judge wiring", () => {
   it("demotes an agent-only pass without runner-owned evidence", async () => {
@@ -965,6 +951,85 @@ describe("a page with several tests", () => {
     expect(mocks.runAgent).not.toHaveBeenCalled();
     expect(queryFiles()).toEqual([1, 2, 3].map(n => `dashboard-hermes-query-check${n}.txt`));
     expect(readFileSync(join(outputDir, "dashboard-hermes-query-check2.txt"), "utf8")).toContain(`### ACTIVE — ${TITLES[1]}`);
+  });
+});
+
+describe("a page whose tests belong to different account states", () => {
+  const STATE_SPEC = {
+    scenarios: ["ACTIVE", "TRIAL"].map(scenarioId => ({
+      ...SPEC.scenarios[0],
+      scenarioId,
+      label: `Dashboard — ${scenarioId}`,
+      tests: [{ ...SPEC.scenarios[0].tests[0], title: `shows the ${scenarioId} badge`, checkId: scenarioId }],
+    })),
+  };
+  const CHECKS = buildBrowseChecklist(STATE_SPEC);
+  const isDetection = (options: { requiredKeys: string[] }) => options.requiredKeys.includes("state");
+
+  let events: string[];
+
+  beforeEach(() => {
+    events = [];
+    mocks.capabilities.auth = "cdp-attach";
+    mocks.hasSessionProfile.mockReturnValue(true);
+    mocks.resolveSpecForJudge.mockReturnValue({
+      path: join(outputDir, "dashboard-qa-spec.json"),
+      definition: STATE_SPEC,
+      specHash: "sha256:abc",
+      staleness: { ok: true, expected: null, actual: null },
+    });
+    mocks.launchAuthenticatedBrowser.mockImplementation(async () => {
+      events.push("open");
+      const session = sessionStub();
+      session.close.mockImplementation(async () => {
+        events.push("close");
+        return session.evidence;
+      });
+      return session;
+    });
+  });
+
+  function agent(detect: () => unknown) {
+    mocks.runAgent.mockImplementation((query: string, _turns: number, options: { requiredKeys: string[] }) => {
+      events.push(`${isDetection(options) ? "detect" : "judge"} in ${process.env.BROWSER_CDP_URL}`);
+      if (isDetection(options)) return detect();
+      const { checkId, title } = CHECKS.find(check => query.includes(check.title))!;
+      return agentPayload({ checks: [{ ...agentPayload().checks[0], checkId, item: title }] });
+    });
+  }
+
+  it("reads the state in the signed-in runner browser, and closes it before the judged session opens", async () => {
+    agent(() => ({ state: "TRIAL", confidence: "high", evidence: 'the badge reads "Trial"' }));
+
+    expect(await main(ARGV)).toBe(0);
+
+    expect(events).toEqual([
+      "open", "detect in http://127.0.0.1:9999", "close",
+      "open", "judge in http://127.0.0.1:9999", "close",
+    ]);
+    expect(readJudgment()).toMatchObject({
+      status: "pass",
+      accountState: { state: "TRIAL" },
+      notApplicable: ["ACTIVE"],
+      coverage: { planned: 1 },
+    });
+  });
+
+  it("judges every state when the detection fails", async () => {
+    agent(() => { throw new EnvironmentError("no answer"); });
+
+    await main(ARGV);
+
+    expect(events.filter(event => event.startsWith("judge"))).toHaveLength(2);
+    expect(events.filter(event => event === "open")).toHaveLength(events.filter(event => event === "close").length);
+  });
+
+  it("stops the run when it is interrupted during the detection", async () => {
+    agent(() => { throw new EnvironmentError("interrupted by SIGINT", { exitCode: 130 }); });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 130 });
+
+    expect(events).toEqual(["open", "detect in http://127.0.0.1:9999", "close"]);
   });
 });
 

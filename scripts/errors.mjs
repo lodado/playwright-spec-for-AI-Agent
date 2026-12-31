@@ -57,6 +57,14 @@ export function isQaError(error) {
   return error instanceof QaError;
 }
 
+/** 128 + signal number, as a shell reports a process ended by SIGINT or SIGTERM. */
+const INTERRUPTED_EXIT_CODES = new Set([130, 143]);
+
+/** Somebody stopped the run. That is never worth another attempt. */
+export function isInterrupted(error) {
+  return isQaError(error) && INTERRUPTED_EXIT_CODES.has(error.exitCode);
+}
+
 /**
  * Expected failures print a message plus the next step. Unexpected ones keep
  * their stack, because a stack is the right output for a bug.

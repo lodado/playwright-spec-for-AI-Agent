@@ -26,6 +26,10 @@ import { UsageError } from "./errors.mjs";
  * waiting for a handler that cannot be serviced. Live request interception is
  * therefore only legal for an adapter that declares `blocksEventLoop: false`;
  * blocking adapters must fall back to post-run HAR inspection.
+ *
+ * `browserTools` is the way around that for a blocking CLI: it reaches the
+ * runner's checkpoint server (through `options.browserTools`), so the runner
+ * starts it in a child process and keeps its own event loop free.
  */
 const DEFAULT_CAPABILITIES = {
   auth: "credentials-in-prompt",
@@ -33,6 +37,7 @@ const DEFAULT_CAPABILITIES = {
   supportsToolsetDisable: false,
   supportsVideo: false,
   blocksEventLoop: true,
+  browserTools: false,
 };
 
 const BUILTIN_ADAPTERS = {
@@ -43,6 +48,7 @@ const BUILTIN_ADAPTERS = {
       supportsMaxTurns: true,
       supportsToolsetDisable: true,
       supportsVideo: true,
+      browserTools: true,
     },
     prelogin: null,
     resolveModel: () => {

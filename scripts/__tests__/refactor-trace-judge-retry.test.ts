@@ -69,6 +69,21 @@ describe("executeWithRetries as a judge run whose attempts throw EnvironmentErro
     expect((run.error as EnvironmentError).exitCode).toBe(3);
   });
 
+  it.each([130, 143])("to be no further attempt when the run was interrupted (exit %i)", async (exitCode) => {
+    const executeWithRetries = await loadRetryCore();
+    const ledger = recorder();
+    let calls = 0;
+    const interrupted = new EnvironmentError("agent interrupted", { exitCode });
+
+    await expect(executeWithRetries(() => {
+      calls += 1;
+      throw interrupted;
+    }, { onRetry: ledger.onRetry })).rejects.toBe(interrupted);
+
+    expect(calls).toBe(1);
+    expect(ledger.retries).toHaveLength(0);
+  });
+
   it("to be no fourth attempt after the third failure", async () => {
     const run = await settle(["env", "env", "env", "pass"]);
 

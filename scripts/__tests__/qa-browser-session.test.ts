@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,6 +59,7 @@ function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath }: Fa
 function fakeChromium(page: ReturnType<typeof fakePage>) {
   const calls: {
     launchOptions?: any;
+    profileDir?: string;
     routeHandler?: (route: any) => Promise<void>;
     tracingStopped: string[];
     closed: number;
@@ -89,7 +91,8 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
     },
   };
   const chromium = {
-    async launchPersistentContext(_dir: string, options: any) {
+    async launchPersistentContext(dir: string, options: any) {
+      calls.profileDir = dir;
       calls.launchOptions = options;
       return context;
     },
@@ -253,6 +256,32 @@ describe("runner-owned evidence", () => {
       sessionCookies: [{ name: "session", value: "secret", expires: -1 }],
     })).rejects.toThrow("cookie injection failed");
     expect(calls.closed).toBe(1);
+  });
+
+  it("opens a temporary profile without any login, owner-only, and removes it on close", async () => {
+    const root = makeRoot();
+    const { session, calls } = await launch(root, { session: { temporaryProfile: true } });
+
+    expect(calls.profileDir!.startsWith(root)).toBe(false);
+    expect(statSync(calls.profileDir!).mode & 0o077).toBe(0);
+    await session.close();
+    expect(existsSync(calls.profileDir!)).toBe(false);
+    expect(hasSessionProfile(root)).toBe(false);
+  });
+
+  it("removes the temporary profile when the browser does not start", async () => {
+    let profileDir = "";
+    const chromium = async () => ({
+      async launchPersistentContext(dir: string) {
+        profileDir = dir;
+        throw new Error("no browser");
+      },
+    });
+
+    await expect(launchAuthenticatedBrowser({ root: makeRoot(), chromiumFactory: chromium, temporaryProfile: true }))
+      .rejects.toThrow("no browser");
+    expect(profileDir).not.toBe("");
+    expect(existsSync(profileDir)).toBe(false);
   });
 
   it("returns the full evidence summary from close()", async () => {

@@ -8,24 +8,23 @@
 import {
   mkdirSync,
   readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { prepareAdapter, runAgentAsync } from "./ai-agent-adapter.mjs";
+import { prepareAdapter } from "./ai-agent-adapter.mjs";
 import { inspectUploadFixtures, assertUploadAdapter, preflightUploads } from "./qa-upload-preflight.mjs";
 import { writeAgentQueryArtifact } from "./agent-output.mjs";
 import { browserbaseOptions, resolveBrowserProvider, readBrowserbaseContext, launchBrowserbaseSession } from "./browser-provider.mjs";
-import { runBrowserbaseAgent } from "./browserbase-agent-runner.mjs";
-import { servesQaBrowserTools, startQaBrowserTools } from "./qa-browser-tools.mjs";
+import { createAdapterLogin, runAgentInBrowser } from "./judge-agent-session.mjs";
 import { withSchema } from "./artifact-schema.mjs";
 import {
   EnvironmentError,
   EXIT_ENVIRONMENT,
   EXIT_OK,
   UsageError,
+  isInterrupted,
   runMain,
 } from "./errors.mjs";
 import {
@@ -37,7 +36,6 @@ import {
   isPlaceholderBaseUrl,
 } from "./hermes-qa-project-config.mjs";
 import {
-  analyzeHarViolations,
   buildEvidenceManifest,
   mergeRunnerEvidence,
   shareRunnerEvidence,
@@ -51,7 +49,7 @@ import {
 } from "./judgment.mjs";
 import { envValue, evidenceIo, ledgerIo } from "./node-io.mjs";
 import { readSpecDocument, resolveSpecForJudge } from "./resolve-spec-for-judge.mjs";
-import { seedAsideSession, seedProfileSession, readStorageState, cookiesForOrigin, buildLocalStorageEntries } from "./qa-session-seed.mjs";
+import { readStorageState, cookiesForOrigin, buildLocalStorageEntries } from "./qa-session-seed.mjs";
 import {
   buildStateDetectionQuery,
   DETECT_MAX_TURNS,
@@ -74,11 +72,7 @@ import {
   displayPathForJudgeTarget,
   isAuthRequired,
 } from "./staging-qa-config.mjs";
-import {
-  connectExistingBrowser,
-  hasSessionProfile,
-  launchAuthenticatedBrowser,
-} from "./qa-browser-session.mjs";
+import { hasSessionProfile } from "./qa-browser-session.mjs";
 import { clearRunInvalid, markRunInvalid } from "./qa-run-invalid.mjs";
 import { resolveStagingQaConfig } from "./staging-qa-prompt.mjs";
 import { buildJudgeBrowseDocument } from "./qa-spec-judge-document.mjs";
@@ -158,7 +152,7 @@ export function buildBrowseHermesQuery({
     "- When a test explicitly checks a transient progress/loading state, capture it immediately while visible, then separately observe completion.",
     "- A failed click or stale element ref is not a product defect. Refresh the snapshot, identify the exact row by a unique document/task ID or href, confirm the action succeeded, then compare the selected row, header, viewer and result. Same-named rows are not interchangeable; ambiguous selection is manual_review.",
     "- This session covers only the test in the plan below. Other sessions cover the page's other tests; never report on them.",
-    "- When the test does not belong to this account, or its precondition is not on the page, report `skip` with `\"skipReason\": \"not-applicable\"` and quote what the account or page shows. When you could not reach or operate the page at all (a login page, an error page, a tool failure), report `skip` with `\"skipReason\": \"blocked\"`.",
+    "- When the test does not belong to this account, or its precondition is not on the page, report `skip` with `\"skipReason\": \"not-applicable\"` and quote, from a checkpoint, what the account or page shows; without that evidence the skip goes to a person. When you could not reach or operate the page at all (a login page, an error page, a tool failure), report `skip` with `\"skipReason\": \"blocked\"`.",
     "- Never mutate subscription or billing (no checkout, cancel, or confirm on destructive dialogs).",
     "- For **Safe interaction** tests: perform the plan's When steps; dismiss risky dialogs with Esc only.",
     "- `@qa-live-policy: safe-interaction` tests are mandatory to execute.",
@@ -226,31 +220,26 @@ export function buildBrowseHermesQuery({
 }
 
 /**
- * Settle the account state before the plan is built. Returns null when there is
- * nothing to choose between, when the operator forced a state, or when the
- * detector could not tell — the caller then judges every scenario, which is the
- * old behaviour and the safe direction to fail in.
+ * Settle the account state before the plan is built, in the same signed-in
+ * browser the judged sessions get. The state is null when there is nothing to
+ * choose between, or when the detector could not tell — the caller then judges
+ * every scenario, which is the old behaviour and the safe direction to fail in.
+ *
+ * @returns {Promise<{ accountState: any, violations: any[] }>} the violations are
+ *   what the detecting agent did to the page, held against the run like a judge's
  */
-async function detectAccountState({
-  page,
-  paths,
-  targetUrl,
-  config,
-  adapter,
-  preauthenticated,
-  runId,
-  override,
-  remoteSession = null,
-}) {
+async function detectAccountState(run, { readOnly, login, remoteSession }) {
+  const { page, paths, targetUrl, config, adapter, preauthenticated, runId } = run;
+  const override = parseStateOverride(run.argv);
   const resolved = resolveSpecForJudge(paths, page);
   const scenarioIds = selectableScenarioIds(resolved?.definition);
   const expected = config.expectedAccountState || null;
 
   if (override) {
-    return { state: override, expected, mismatch: false, source: "flag", evidence: "" };
+    return { accountState: { state: override, expected, mismatch: false, source: "flag", evidence: "" }, violations: [] };
   }
   // One state is not a choice, and choosing badly costs more than the scoping saves.
-  if (scenarioIds.length < 2) return null;
+  if (scenarioIds.length < 2) return { accountState: null, violations: [] };
 
   const query = buildStateDetectionQuery({
     targetUrl,
@@ -261,29 +250,35 @@ async function detectAccountState({
   });
 
   let detection;
+  let violations = [];
   try {
-    const maxTurns = adapter.capabilities.supportsMaxTurns ? DETECT_MAX_TURNS : null;
-    const options = {
-      // Its own artifacts: the judge call that follows writes to the same page
-      // and would otherwise overwrite the only record of what the detector saw.
-      paths: {
-        ...paths,
-        hermesQuery: paths.hermesDetectQuery,
-        hermesRawOutput: paths.hermesDetectRawOutput,
+    const outcome = await login.signedInFor(() => runAgentInBrowser(run, {
+      query,
+      maxTurns: adapter.capabilities.supportsMaxTurns ? DETECT_MAX_TURNS : null,
+      label: `${paths.slug}-${runId}-state`,
+      readOnly,
+      remoteSession,
+      options: {
+        // Its own artifacts: the judge call that follows writes to the same page
+        // and would otherwise overwrite the only record of what the detector saw.
+        paths: {
+          ...paths,
+          hermesQuery: paths.hermesDetectQuery,
+          hermesRawOutput: paths.hermesDetectRawOutput,
+        },
+        secrets: [config.email, config.password].filter(Boolean),
+        requiredKeys: ["state"],
+        mode: "browse",
       },
-      secrets: [config.email, config.password, ...(remoteSession?.secrets ?? [])].filter(Boolean),
-      requiredKeys: ["state"],
-      mode: "browse",
-    };
-    const raw = remoteSession
-      ? await runBrowserbaseAgent(remoteSession, query, maxTurns, options)
-      : await runAgentAsync(query, maxTurns, options);
-    detection = normalizeStateDetection(raw, { scenarioIds });
+    }));
+    violations = outcome.violations;
+    detection = normalizeStateDetection(outcome.raw, { scenarioIds });
   } catch (error) {
+    if (isInterrupted(error)) throw error;
     // Detection is an optimisation. Losing it costs one session per test of the
     // other states, not correctness.
     console.warn(`State detection failed, judging every scenario: ${error.message}`);
-    return null;
+    return { accountState: null, violations };
   }
 
   const reconciled = reconcileState(detection, expected);
@@ -301,12 +296,15 @@ async function detectAccountState({
     console.warn(
       `Account state undetermined (${detection.reasons.join("; ") || "no reason given"}) — judging every scenario.`
     );
-    return null;
+    return { accountState: null, violations };
   }
   console.log(
     `Account state: ${reconciled.state}${reconciled.expected ? ` (expected ${reconciled.expected})` : ""} — ${detection.evidence}`
   );
-  return { ...reconciled, source: "detected", evidence: detection.evidence };
+  return {
+    accountState: { ...reconciled, source: "detected", evidence: detection.evidence },
+    violations,
+  };
 }
 
 /**
@@ -366,169 +364,6 @@ export function prepareJudgePlan(inputs) {
   return plan;
 }
 
-function inspectRecordedHar(harPath, { allowedOrigins, readOnly }) {
-  try {
-    return analyzeHarViolations(JSON.parse(readFileSync(harPath, "utf8")), {
-      allowedOrigins,
-      readOnly,
-    });
-  } catch (error) {
-    return [
-      { kind: "capture-failed", detail: `har inspect: ${error.message}` },
-    ];
-  }
-}
-
-/**
- * The runner's own profile, seeded first when a storage state is configured.
- *
- * Without the seed a `storageState` on a cdp-attach adapter only suppressed the
- * credential requirement: the run then launched an empty profile and browsed
- * signed out while reporting itself pre-authenticated. Cookies go in over CDP
- * here, so httpOnly session cookies work on this path.
- */
-async function launchRunnerBrowser({
-  page,
-  paths,
-  plan,
-  label,
-  allowedOrigins,
-  blockMutations,
-}) {
-  const storageStatePath = getStorageStatePath(page);
-  let sessionCookies = [];
-  if (storageStatePath) {
-    const state = readStorageState(storageStatePath);
-    sessionCookies = cookiesForOrigin(state.cookies, new URL(plan.stagingLogin.targetUrl).origin);
-    const seeded = await seedProfileSession({
-      storageStatePath,
-      origin: new URL(plan.stagingLogin.targetUrl).origin,
-    });
-    console.log(
-      `Session seeded from ${storageStatePath} (${seeded.cookies} cookie(s)).`
-    );
-  }
-  return launchAuthenticatedBrowser({
-    recordVideoDir: process.env.QA_RECORD_VIDEO ? paths.videosDir : null,
-    evidenceDir: paths.evidenceDir,
-    label,
-    allowedOrigins,
-    blockMutations,
-    sessionCookies,
-  });
-}
-
-/** Sign in the browser an adapter owns; every AI session of the run then uses it. */
-function signInAdapterBrowser({ page, plan, adapter, config }) {
-  const storageStatePath = getStorageStatePath(page);
-  if (storageStatePath) {
-    // No login form to drive: the project already mints its session (an e2e
-    // auth setup, a signed cookie). Replay that state into the adapter's own
-    // browser instead of typing credentials it would have no field for.
-    const origin = new URL(plan.stagingLogin.targetUrl).origin;
-    const seeded = seedAsideSession({ storageStatePath, origin });
-    console.log(
-      `Session seeded from ${storageStatePath} (${seeded.cookies} cookie(s)).`
-    );
-    return;
-  }
-  // The adapter drives its own persistent browser profile: log it in over
-  // its own channel so credentials stay out of argv and out of the prompt.
-  adapter.prelogin?.({
-    loginUrl: plan.stagingLogin.loginUrl,
-    email: config.email,
-    password: config.password,
-  });
-}
-
-/** One attempt at one AI session, in a browser of its own unless it is remote. */
-async function executeJudge({
-  page,
-  paths,
-  plan,
-  judgeSession,
-  label,
-  adapter,
-  preauthenticated,
-  allowedOrigins,
-  attachUrl,
-  remoteSession = null,
-}) {
-  // Live `context.route` interception needs this process's event loop, and a
-  // blocking adapter (spawnSync) freezes it for the whole run — enabling the
-  // guards there deadlocks the browser. Blocking adapters get the same coverage
-  // from the recorded HAR, inspected after the run.
-  const liveInterception = adapter.capabilities.blocksEventLoop === false || adapter.name === "hermes";
-  const usesRunnerBrowser = adapter.capabilities.auth === "cdp-attach";
-  const session = remoteSession ?? (!usesRunnerBrowser
-    ? null
-    : attachUrl
-      ? // The operator's own browser, already signed in — the only path an
-        // identity provider that blocks automated browsers leaves open.
-        await connectExistingBrowser({
-          cdpUrl: attachUrl,
-          evidenceDir: paths.evidenceDir,
-          label,
-        })
-      : preauthenticated
-        ? await launchRunnerBrowser({
-            page,
-            paths,
-            plan,
-            label,
-            allowedOrigins: liveInterception ? allowedOrigins : [],
-            blockMutations: liveInterception && plan.readOnly,
-          })
-        : null);
-  const previousCdp = process.env.BROWSER_CDP_URL;
-  if (session && !remoteSession) process.env.BROWSER_CDP_URL = session.cdpUrl;
-
-  let raw;
-  let runnerEvidence = null;
-  let checkpoint = 0;
-  let browserTools;
-  try {
-    if (session && servesQaBrowserTools(adapter)) {
-      browserTools = await startQaBrowserTools({ session, plannedChecks: judgeSession.plannedChecks,
-        allowedOrigins, evidenceDir: paths.evidenceDir, label, secrets: plan.secrets });
-    }
-    const options = {
-      paths,
-      secrets: [...plan.secrets, ...(remoteSession?.secrets ?? [])],
-      requiredKeys: ["status"],
-      mode: "browse",
-      ...(browserTools ? { browserTools: { url: browserTools.url, token: browserTools.token } } : session && !remoteSession ? {
-        captureEvidence: () => session.capture(`${label}-checkpoint-${++checkpoint}`),
-      } : {}),
-    };
-    const { query, maxTurns } = judgeSession;
-    raw = remoteSession || browserTools
-      ? await runBrowserbaseAgent(session, query, maxTurns, options)
-      : await runAgentAsync(query, maxTurns, options);
-  } finally {
-    try { await browserTools?.close(); }
-    finally {
-      if (session && !remoteSession) {
-        if (previousCdp === undefined) delete process.env.BROWSER_CDP_URL;
-        else process.env.BROWSER_CDP_URL = previousCdp;
-        runnerEvidence = await session.close();
-      }
-    }
-  }
-
-  const violations = [...(runnerEvidence?.violations ?? [])];
-  if (!liveInterception && runnerEvidence?.harPath) {
-    violations.push(
-      ...inspectRecordedHar(runnerEvidence.harPath, {
-        allowedOrigins,
-        readOnly: plan.readOnly,
-      })
-    );
-  }
-
-  return { raw, runnerEvidence, violations };
-}
-
 const SESSION_FILE = /^-hermes-(?:query|raw-output)(?:-check\d+)?\.txt$/;
 
 /** Prompts and answers of an earlier run must not read as this run's. */
@@ -559,35 +394,28 @@ function sessionSuffix(plan, index) {
  * retried alone; one that stays broken ends the run, because a page judged in
  * part has no verdict.
  */
-async function runJudgeSessions(run, plan, remoteSession) {
-  const { page, paths, adapter, config, preauthenticated, allowedOrigins, attachUrl, runId } = run;
-  const ownsLogin = preauthenticated && adapter.capabilities.auth === "self-prelogin";
-  let signedIn = false;
+async function runJudgeSessions(run, plan, { login, remoteSession }) {
+  const { paths, runId } = run;
   const finished = [];
   clearSessionFiles(paths);
   for (const [index, judgeSession] of plan.sessions.entries()) {
     const suffix = sessionSuffix(plan, index);
     if (suffix) console.log(`Check ${index + 1}/${plan.sessions.length}: ${judgeSession.plannedChecks[0].item}`);
     const outcome = await executeWithRetries(
-      async () => {
-        if (ownsLogin && !signedIn) signInAdapterBrowser({ page, plan, adapter, config });
-        // A failed attempt may have lost the login, so the next one signs in again.
-        signedIn = false;
-        const attempt = await executeJudge({
-          page,
+      () => login.signedInFor(() => runAgentInBrowser(run, {
+        query: judgeSession.query,
+        maxTurns: judgeSession.maxTurns,
+        label: `${paths.slug}-${runId}${suffix}`,
+        readOnly: plan.readOnly,
+        plannedChecks: judgeSession.plannedChecks,
+        remoteSession,
+        options: {
           paths: sessionFiles(paths, suffix),
-          plan,
-          judgeSession,
-          label: `${paths.slug}-${runId}${suffix}`,
-          adapter,
-          preauthenticated,
-          allowedOrigins,
-          attachUrl,
-          remoteSession,
-        });
-        signedIn = true;
-        return attempt;
-      },
+          secrets: plan.secrets,
+          requiredKeys: ["status"],
+          mode: "browse",
+        },
+      })),
       {
         onRetry: entry => {
           appendRunEvent(paths.runsLedger, {
@@ -845,7 +673,7 @@ async function authenticateRemoteSession({ config, targetUrl, cloudIdentity, clo
  * opened here is always released, and its evidence joins the result.
  */
 async function judgeInSession(run) {
-  const { adapter, cloud, page, paths, targetUrl, config, preauthenticated, runId } = run;
+  const { adapter, cloud, page, paths, targetUrl, preauthenticated, runId } = run;
   let remoteSession = null;
   let result;
   try {
@@ -859,15 +687,10 @@ async function judgeInSession(run) {
       await preflightUploads(preflightPlan.uploadFixtures, { adapter, session: remoteSession });
       await authenticateRemoteSession(run, remoteSession, state);
     }
-    const accountState = await detectAccountState({
-      page,
-      paths,
-      targetUrl,
-      config,
-      adapter,
-      preauthenticated,
-      runId,
-      override: parseStateOverride(run.argv),
+    const login = createAdapterLogin(run);
+    const { accountState, violations } = await detectAccountState(run, {
+      readOnly: preflightPlan.readOnly,
+      login,
       remoteSession,
     });
     const plan = prepareJudgePlan(judgePlanInputs(run, accountState?.state ?? null));
@@ -891,11 +714,11 @@ async function judgeInSession(run) {
         "Using the pre-authenticated browser session (session validity is not verified before the run)."
       );
     }
-    const sessions = await runJudgeSessions(run, plan, remoteSession);
+    const sessions = await runJudgeSessions(run, plan, { login, remoteSession });
     result = {
       sessions,
       runnerEvidence: mergeRunnerEvidence(sessions.map(session => session.runnerEvidence)),
-      violations: sessions.flatMap(session => session.violations),
+      violations: [...violations, ...sessions.flatMap(session => session.violations)],
     };
     return { plan, result, accountState };
   } finally {

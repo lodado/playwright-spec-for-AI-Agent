@@ -15,12 +15,15 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   chmodSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
 import { captureSettledEvidence } from "./qa-evidence.mjs";
@@ -217,7 +220,8 @@ function firstVideo(context) {
  * a HAR of every request, and a settled screenshot + aria snapshot per open
  * page taken just before teardown. `recordVideoDir` saves the session as webm,
  * renamed from Playwright's random filename to `<label>.webm` so the file maps
- * back to the run that produced it.
+ * back to the run that produced it. `temporaryProfile` opens a browser that knows
+ * no login instead of the operator's profile.
  *
  * ponytail: capture is exposed as `capture(label)` rather than driven on an
  * interval, because the hermes adapter runs the agent with spawnSync — a timer
@@ -234,8 +238,41 @@ export async function launchAuthenticatedBrowser({
   label = "session",
   chromiumFactory = importChromium,
   sessionCookies = [],
+  temporaryProfile = false,
 } = {}) {
-  const profileDir = assertPrivateProfileDir(root);
+  const profile = temporaryProfile
+    ? createTemporaryProfile()
+    : { dir: assertPrivateProfileDir(root), remove: () => {} };
+  try {
+    return await launchIntoProfile(profile, {
+      recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+    });
+  } catch (error) {
+    profile.remove();
+    throw error;
+  }
+}
+
+/**
+ * A profile that knows no login, for a page that needs none: the operator's
+ * session has no business on a public page. It goes away with the browser, and
+ * with the process when that ends first.
+ */
+function createTemporaryProfile() {
+  // mkdtemp creates the directory owner-only.
+  const dir = mkdtempSync(join(tmpdir(), "qa-public-profile-"));
+  const remove = () => {
+    process.removeListener("exit", remove);
+    // Chromium can still be writing its last files for a moment after it closed.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+  process.once("exit", remove);
+  return { dir, remove };
+}
+
+async function launchIntoProfile(profile, {
+  recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+}) {
   const chromium = await chromiumFactory();
   const port = await findFreePort();
   if (evidenceDir) mkdirSync(evidenceDir, { recursive: true });
@@ -250,7 +287,7 @@ export async function launchAuthenticatedBrowser({
     violations: [],
   };
 
-  const context = await chromium.launchPersistentContext(profileDir, {
+  const context = await chromium.launchPersistentContext(profile.dir, {
     headless: true,
     // The CDP endpoint is loopback-only but UNAUTHENTICATED for as long as the
     // agent runs: any process running as this user can attach and drive the
@@ -333,6 +370,7 @@ export async function launchAuthenticatedBrowser({
         detail: describe(error),
       });
     }
+    profile.remove();
     if (video) {
       try {
         const produced = await video.path();

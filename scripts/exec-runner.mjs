@@ -78,6 +78,7 @@ export function execAdapterCapabilities() {
     supportsMaxTurns: false,
     supportsToolsetDisable: false,
     supportsVideo: auth === "cdp-attach",
+    browserTools: auth === "cdp-attach",
   };
 }
 

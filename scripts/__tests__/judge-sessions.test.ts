@@ -10,6 +10,7 @@ import {
 const FILES: Record<string, string> = {
   "/e/score.yaml": '- text: "98%"\n',
   "/e/badge.yaml": '- text: "Pro plan"\n',
+  "/e/free.yaml": '- text: "Free plan"\n',
   "/e/final.yaml": '- text: "Signed out"\n',
 };
 const io = {
@@ -33,8 +34,8 @@ function session(planned: typeof SCORE, check: Check, { snapshot = "/e/score.yam
 
 const scorePasses = () => session(SCORE, { result: "pass", detail: 'the card reads "98%"' });
 const badgePasses = () => session(BADGE, { result: "pass", detail: 'the badge reads "Pro plan"' }, { snapshot: "/e/badge.yaml" });
-const badgeSkipped = (skipReason?: string) =>
-  session(BADGE, { result: "skip", detail: "a free account", skipReason }, { status: "manual_review", cause: "ENVIRONMENT_DEFECT" });
+const badgeSkipped = (skipReason?: string, { detail = 'the badge reads "Free plan"', status = "manual_review" } = {}) =>
+  session(BADGE, { result: "skip", detail, skipReason }, { status, cause: "ENVIRONMENT_DEFECT", snapshot: "/e/free.yaml" });
 
 describe("decideSessions as one session per test", () => {
   it("to be a pass when every session's own evidence shows what it quotes", () => {
@@ -101,6 +102,24 @@ describe("decideSessions as a session that skipped its test", () => {
     ["was skipped for a reason that does not exist", "too-hard", "manual_review"],
   ])("to be the right verdict when the test %s", (_situation, skipReason, status) => {
     expect(decideSessions([scorePasses(), badgeSkipped(skipReason)], io).status).toBe(status);
+  });
+
+  it("to be no way out of a test for an agent that shows nothing on the page to back it", () => {
+    const unshown = badgeSkipped("not-applicable", { detail: 'the badge reads "Enterprise"' });
+
+    const decision = decideSessions([scorePasses(), unshown], io);
+
+    expect(decision.status).toBe("manual_review");
+    expect(decision.summary).toContain('"shows the plan badge" was called not applicable without citing concrete evidence');
+    expect(decision.checks[1]).not.toHaveProperty("skipReason");
+  });
+
+  it("to be no pass for a session that ran nothing, even when it calls itself one", () => {
+    expect(decideSessions([scorePasses(), badgeSkipped("blocked", { status: "pass" })], io).status).toBe("manual_review");
+  });
+
+  it("to be a fail when the session itself says fail, whatever reason its skip gives", () => {
+    expect(decideSessions([scorePasses(), badgeSkipped("not-applicable", { status: "fail" })], io).status).toBe("fail");
   });
 
   it("to be manual_review when no test applied, because nothing was verified", () => {
