@@ -19,6 +19,9 @@ import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
 import { main as judgeMain } from "../run-hermes-page-judge.mjs";
 import { run as reviewRun } from "../run-hermes-judge-review.mjs";
 import { hashSpecDefinition } from "../spec-hash.mjs";
+import { hashSpecSources, loadSpecSourceFiles } from "../qa-spec-artifacts.mjs";
+import { SPEC_READER_VERSION } from "../spec-annotation-reader.mjs";
+import { writeCurrentSpecDoc } from "./spec-doc-fixture.mjs";
 
 export const FIXED_NOW = "2026-01-01T00:00:00.000Z";
 
@@ -125,21 +128,18 @@ export function makeProject() {
   return { root, outputDir, config, argv: [`--config=${config}`, `--project-root=${root}`, "--page=demo"] };
 }
 
-/** Writes the raw spec and the live plan; `stamp` is what the live plan's sourceHash says. */
+/** Writes a current spec document and the `spec` artifact; `stamp` is what the artifact says about the spec files. */
 function writeJudgeInputs(project, stamp) {
-  writeFileSync(join(project.outputDir, "demo-qa-spec-live.md"), "## Plan\n\n### 1. shows health score\n");
-  if (stamp === "missing-raw-spec") {
-    writeFileSync(
-      join(project.outputDir, "demo-qa-spec-live.json"),
-      JSON.stringify({ ...SPEC_DEFINITION, sourceHash: OTHER_HASH }),
-    );
-    return;
-  }
-  writeFileSync(join(project.outputDir, "demo-qa-spec.json"), JSON.stringify(SPEC_DEFINITION));
-  const live = { ...SPEC_DEFINITION };
-  if (stamp === "matches") live.sourceHash = SPEC_HASH;
-  if (stamp === "differs") live.sourceHash = OTHER_HASH;
-  writeFileSync(join(project.outputDir, "demo-qa-spec-live.json"), JSON.stringify(live));
+  const specDir = join(project.root, "specs");
+  writeCurrentSpecDoc(join(specDir, "demo.qa-spec.md"), {
+    page: "demo",
+    definition: SPEC_DEFINITION,
+    sources: loadSpecSourceFiles(specDir),
+  });
+  const artifact = { ...SPEC_DEFINITION };
+  if (stamp === "matches") artifact.specSourcesHash = hashSpecSources(specDir, SPEC_READER_VERSION);
+  if (stamp === "differs") artifact.specSourcesHash = OTHER_HASH;
+  writeFileSync(join(project.outputDir, "demo-qa-spec.json"), JSON.stringify(artifact));
 }
 
 /** Writes the judgment (specHash SPEC_HASH) and the judge plan whose first line carries `stamp`. */
@@ -220,8 +220,8 @@ async function enterStage(stage, stamp, { dryRun = true } = {}) {
 }
 
 /**
- * Starts the judge stage (dry run, no agent, no network) over a live plan stamped `stamp`:
- * "matches", "differs", "absent" (written before stamps existed) or "missing-raw-spec".
+ * Starts the judge stage (dry run, no agent, no network) over a `spec` artifact stamped `stamp`:
+ * "matches", "differs" or "absent" (written before stamps existed).
  * Resolves `{ entered: true }`, or the refusal `{ entered: false, exitCode, message, hint }`. A stage that
  * is not a dry run goes on to its agent once the stamp check lets it.
  */

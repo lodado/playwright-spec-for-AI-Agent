@@ -24,29 +24,37 @@ const run = {
 };
 const judgedAt = "2026-10-08T00:00:00.000Z";
 
+const PASSING_ANSWER = {
+  status: "pass",
+  summary: "All good.",
+  checks: [
+    { checkId: "chk_a", result: "pass", detail: "Opened.", evidenceRefs: [SHOT] },
+  ],
+  evidence: ["saw the heading"],
+  recommendedAction: "none needed",
+  source: "hermes-agent",
+};
+
+/** The result of a run that had one AI session, as the judge shell hands it over. */
+function oneSession(raw: unknown, runnerEvidence: unknown = { screenshots: [SHOT] }) {
+  return {
+    sessions: [{ raw, plannedChecks: [planned("chk_a", "Open the dashboard")], runnerEvidence }],
+    runnerEvidence,
+    violations: [],
+  };
+}
+
 function inputs(overrides: Record<string, unknown> = {}) {
   return {
     run,
     plan: {
       plannedChecks: [planned("chk_a", "Open the dashboard")],
-      planSource: "spec-live.json",
+      planSource: "dashboard.qa-spec.md",
       specHash: "sha256:abc",
+      specDocHash: "sha256:doc",
       notApplicable: ["SCN_OTHER"],
     },
-    result: {
-      raw: {
-        status: "pass",
-        summary: "All good.",
-        checks: [
-          { checkId: "chk_a", result: "pass", detail: "Opened.", evidenceRefs: [SHOT] },
-        ],
-        evidence: ["saw the heading"],
-        recommendedAction: "none needed",
-        source: "hermes-agent",
-      },
-      runnerEvidence: { screenshots: [SHOT] },
-      violations: [],
-    },
+    result: oneSession(PASSING_ANSWER),
     accountState: null,
     judgedAt,
     ...overrides,
@@ -63,8 +71,9 @@ describe("buildJudgment as a fully evidenced passing run with an in-memory io", 
       judgedAt,
       targetUrl: "https://stage.example.com/dashboard",
       targetPath: "/dashboard",
-      planSource: "spec-live.json",
+      planSource: "dashboard.qa-spec.md",
       specHash: "sha256:abc",
+      specDocHash: "sha256:doc",
       notApplicable: ["SCN_OTHER"],
       accountState: null,
     });
@@ -113,7 +122,7 @@ describe("buildJudgment as an agent answer that reports a planned check as faile
   it("to be fail, believing the agent", () => {
     const raw = { status: "fail", checks: [{ checkId: "chk_a", result: "fail", detail: "Heading missing." }] };
     const judgment = buildJudgment(
-      inputs({ result: { raw, runnerEvidence: null, violations: [] } }) as never,
+      inputs({ result: oneSession(raw, null) }) as never,
       { io: memoryIo({}) },
     );
 
@@ -125,7 +134,7 @@ describe("buildJudgment as an agent answer that reports a planned check as faile
 describe("buildJudgment as an agent answer carrying agentMeta", () => {
   it("to be a judgment that keeps agentMeta", () => {
     const agentMeta = { adapter: "hermes", model: "m1", durationMs: 4000 };
-    const result = { ...inputs().result, raw: { ...inputs().result.raw, agentMeta } };
+    const result = oneSession({ ...PASSING_ANSWER, agentMeta });
     const judgment = buildJudgment(inputs({ result }) as never, { io: memoryIo({ [SHOT]: "png" }) });
 
     expect(judgment.agentMeta).toEqual(agentMeta);

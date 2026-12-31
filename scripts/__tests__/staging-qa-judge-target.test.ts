@@ -21,8 +21,6 @@ import {
   resolveStagingQaConfig,
   shouldPromptInteractively,
 } from "../staging-qa-prompt.mjs";
-import { resolveSpecForJudge } from "../resolve-spec-for-judge.mjs";
-import { hashSpecDefinition } from "../spec-hash.mjs";
 import { UsageError } from "../errors.mjs";
 
 const ENV_KEYS = [
@@ -352,66 +350,6 @@ describe("applyHiddenInputChunk", () => {
       done: true,
       cancelled: true,
     });
-  });
-});
-
-describe("resolveSpecForJudge staleness", () => {
-  function writeSpecs(files: Record<string, unknown>) {
-    const root = mkdtempSync(join(tmpdir(), "judge-spec-"));
-    const paths: Record<string, string> = {
-      specJson: join(root, "spec.json"),
-      specLiveJson: join(root, "spec-live.json"),
-    };
-    for (const [key, value] of Object.entries(files)) {
-      writeFileSync(paths[key], JSON.stringify(value));
-    }
-    return paths;
-  }
-
-  const raw = { scenarios: [{ scenarioId: "ACTIVE", tests: [] }] };
-
-  it("reports ok when the live artifact was stamped from the raw spec", () => {
-    const paths = writeSpecs({
-      specJson: raw,
-      specLiveJson: { ...raw, sourceHash: hashSpecDefinition(raw) },
-    });
-
-    const resolved = resolveSpecForJudge(paths)!;
-    expect(resolved.planSource).toBe("spec-live.json");
-    expect(resolved.staleness.ok).toBe(true);
-  });
-
-  it("detects a live artifact generated from a different raw spec", () => {
-    const paths = writeSpecs({
-      specJson: raw,
-      specLiveJson: { ...raw, sourceHash: hashSpecDefinition({ scenarios: [] }) },
-    });
-
-    const resolved = resolveSpecForJudge(paths)!;
-    expect(resolved.staleness.ok).toBe(false);
-    expect(resolved.staleness.expected).toBe(hashSpecDefinition({ scenarios: [] }));
-    expect(resolved.staleness.actual).toBe(hashSpecDefinition(raw));
-  });
-
-  it("treats an unstamped artifact as unverifiable, not stale", () => {
-    const paths = writeSpecs({ specJson: raw, specLiveJson: raw });
-
-    const resolved = resolveSpecForJudge(paths)!;
-    expect(resolved.planSource).toBe("spec-live.json");
-    expect(resolved.staleness).toEqual({
-      ok: true,
-      expected: null,
-      actual: hashSpecDefinition(raw),
-    });
-  });
-
-  it("is always ok for the raw spec itself and null when nothing exists", () => {
-    const paths = writeSpecs({ specJson: raw });
-    expect(resolveSpecForJudge(paths)).toMatchObject({
-      planSource: "spec.json",
-      staleness: { ok: true },
-    });
-    expect(resolveSpecForJudge(writeSpecs({}))).toBeNull();
   });
 });
 

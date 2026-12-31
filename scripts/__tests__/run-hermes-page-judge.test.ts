@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
 import { buildBrowseChecklist } from "../spec-annotation-reader.mjs";
-import { AgentOutputError, EnvironmentError } from "../errors.mjs";
+import { AgentOutputError, EnvironmentError, UsageError } from "../errors.mjs";
 import * as uploadPreflight from "../qa-upload-preflight.mjs";
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   connectExistingBrowser: vi.fn(),
   hasSessionProfile: vi.fn(() => false),
   resolveSpecForJudge: vi.fn(),
+  readSpecDocument: vi.fn(),
   uploadFixtures: {} as Record<string, string>,
   capabilities: {
     auth: "credentials-in-prompt",
@@ -53,7 +54,6 @@ vi.mock("../qa-session-seed.mjs", async importOriginal => ({
 }));
 
 vi.mock("../qa-spec-artifacts.mjs", () => ({
-  loadSpecSourceFiles: () => ({}),
   buildUploadFixturesPayload: () => ({
     projectRoot: "/tmp",
     defaults: mocks.uploadFixtures,
@@ -63,6 +63,7 @@ vi.mock("../qa-spec-artifacts.mjs", () => ({
 
 vi.mock("../resolve-spec-for-judge.mjs", () => ({
   resolveSpecForJudge: mocks.resolveSpecForJudge,
+  readSpecDocument: mocks.readSpecDocument,
 }));
 
 import { buildBrowseHermesQuery, main } from "../run-hermes-page-judge.mjs";
@@ -123,7 +124,6 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "judge-wiring-"));
   outputDir = join(root, "__QA__", "dashboard");
   mkdirSync(outputDir, { recursive: true });
-  writeFileSync(join(outputDir, "dashboard-qa-spec-live.md"), "## Plan\n\n### 1. shows health score\n");
 
   previousCwd = process.cwd();
   process.chdir(root);
@@ -160,9 +160,18 @@ beforeEach(() => {
   mocks.resolveSpecForJudge.mockReset().mockReturnValue({
     path: join(outputDir, "dashboard-qa-spec.json"),
     definition: SPEC,
-    planSource: "spec-live.json",
-    staleness: { ok: true, expected: null, actual: "sha256:abc" },
+    specHash: "sha256:abc",
+    staleness: { ok: true, expected: null, actual: null },
   });
+  mocks.readSpecDocument.mockReset().mockImplementation((_page, definition) => ({
+    source: "dashboard.qa-spec.md",
+    hash: "sha256:doc",
+    planFor: (checkIds: string[]) =>
+      buildBrowseChecklist(definition)
+        .filter(check => checkIds.includes(check.checkId))
+        .map(check => `### ${check.scenarioId} — ${check.title}\nThen: ${check.title}\n`)
+        .join("\n"),
+  }));
 });
 
 afterEach(() => {
@@ -283,19 +292,29 @@ describe("judge wiring", () => {
     expect(printed).toContain("turn budget:   20");
   });
 
-  it("refuses a stale plan instead of judging last night's spec", async () => {
+  it("refuses a spec read before the test files changed", async () => {
     mocks.resolveSpecForJudge.mockReturnValue({
       path: join(outputDir, "dashboard-qa-spec.json"),
       definition: SPEC,
-      planSource: "spec-live.json",
+      specHash: "sha256:abc",
       staleness: { ok: false, expected: "sha256:old", actual: "sha256:new" },
     });
 
     await expect(main(ARGV)).rejects.toMatchObject({
       exitCode: 2,
-      hint: expect.stringContaining("abstract-ai"),
+      hint: expect.stringContaining("spec-doc --page=dashboard"),
     });
     expect(mocks.runAgent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a document that does not match the tests, before any agent call or request", async () => {
+    mocks.readSpecDocument.mockImplementation(() => {
+      throw new UsageError("The spec document does not match the tests");
+    });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 2 });
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("quarantines and exits 3 when the run is an environment defect", async () => {
@@ -360,7 +379,8 @@ describe("judge wiring", () => {
       cause: "NONE",
       targetUrl: "https://staging.test.internal/dashboard",
       targetPath: "/dashboard",
-      planSource: "spec-live.md",
+      planSource: "dashboard.qa-spec.md",
+      specDocHash: "sha256:doc",
       coverage: { planned: 1, addressed: 1, missing: [] },
     });
     expect(judgment.runId).toMatch(/^run-/);
@@ -669,7 +689,7 @@ describe("buildBrowseHermesQuery", () => {
     expect(query).toContain("Only executable-interaction checks with a declared upload fixture may call qa_upload_fixture");
     expect(query).toContain("judgment-interaction-no-confirm does not authorize file attachment");
     expect(query).toContain("A displayed zero credit balance is not proof");
-    expect(query).toContain("respect the source observation timeout");
+    expect(query).toContain("respect the waiting time the plan states");
     expect(query).toContain("## Annotation guide");
     expect(query).toContain("`mock-judgment` -> `judgment-mock-api`");
     expect(query).toContain("If `blocked-*`, mark `skip`.");
@@ -751,6 +771,19 @@ describe("buildBrowseHermesQuery", () => {
     expect(query).toContain("Login URL: https://example.com/login");
   });
 
+  it("asks about one test only, and for the reason of a skip", () => {
+    const query = buildBrowseHermesQuery({
+      judgeDocument: "plan",
+      stagingLogin: { authRequired: false, targetUrl: "https://x.test/" },
+    });
+
+    expect(query).toContain("This session covers only the test in the plan below.");
+    expect(query).toContain('"skipReason": "not-applicable"|"blocked"');
+    expect(query).not.toContain("Pick **one** scenario");
+    // The judge is not shown the Playwright source, so nothing may send it there.
+    expect(query).not.toContain("Playwright source");
+  });
+
   it("tells the judge to wait for the page to settle before failing", () => {
     const query = buildBrowseHermesQuery({
       judgeDocument: "## Plan",
@@ -797,6 +830,144 @@ describe("judge prompt", () => {
 // Oracle refactor-entry-flows O1/O21/O24: where staging credentials may appear
 // (docs/how-to/authentication.md). The expected decision below is the card's
 // O1 rule, not a copy of the production branches.
+describe("a page with several tests", () => {
+  const TITLES = ["shows health score", "shows the plan badge", "lists the invoices"];
+  const PAGE_SPEC = {
+    scenarios: [{
+      ...SPEC.scenarios[0],
+      tests: TITLES.map(title => ({ ...SPEC.scenarios[0].tests[0], title, checkId: title.replaceAll(" ", "-") })),
+    }],
+  };
+  const CHECKS = buildBrowseChecklist(PAGE_SPEC);
+
+  /** What a session whose prompt carries exactly one of the page's blocks answers. */
+  function answerFor(query: string, overrides: Record<string, unknown> = {}) {
+    const [check, ...others] = CHECKS.filter(({ title }) => query.includes(`### ACTIVE — ${title}`));
+    if (!check || others.length) throw new Error(`expected one block in the prompt, found ${others.length + 1}`);
+    return agentPayload({ checks: [{ ...agentPayload().checks[0], checkId: check.checkId, item: check.title, ...overrides }] });
+  }
+
+  function judgedTitles() {
+    return mocks.runAgent.mock.calls.map(([query]) => TITLES.find(title => query.includes(`### ACTIVE — ${title}`)));
+  }
+
+  beforeEach(() => {
+    mocks.resolveSpecForJudge.mockReturnValue({
+      path: join(outputDir, "dashboard-qa-spec.json"),
+      definition: PAGE_SPEC,
+      specHash: "sha256:abc",
+      staleness: { ok: true, expected: null, actual: null },
+    });
+    mocks.runAgent.mockImplementation((query: string) => answerFor(query));
+  });
+
+  function useRunnerBrowsers() {
+    mocks.capabilities.auth = "cdp-attach";
+    mocks.hasSessionProfile.mockReturnValue(true);
+    const events: string[] = [];
+    mocks.launchAuthenticatedBrowser.mockImplementation(async ({ label }) => {
+      events.push(`open ${label.replace(/^.*-(check\d+)$/, "$1")}`);
+      const session = sessionStub();
+      session.close.mockImplementation(async () => {
+        events.push("close");
+        return session.evidence;
+      });
+      return session;
+    });
+    return events;
+  }
+
+  it("asks a new agent session about each test, one after another, and judges the page once", async () => {
+    const events = useRunnerBrowsers();
+
+    expect(await main(ARGV)).toBe(0);
+
+    expect(judgedTitles()).toEqual(TITLES);
+    // One profile cannot be open in two browsers: each closes before the next opens.
+    expect(events).toEqual(["open check1", "close", "open check2", "close", "open check3", "close"]);
+    expect(readJudgment()).toMatchObject({
+      status: "pass",
+      specDocHash: "sha256:doc",
+      coverage: { planned: 3, addressed: 3, missing: [] },
+      checks: TITLES.map(item => ({ item, result: "pass" })),
+    });
+    expect(readLedgerKinds().filter(entry => entry.kind === "judge")).toHaveLength(1);
+  });
+
+  it("asks again only about the test whose session broke, and names it in the ledger", async () => {
+    let broken = true;
+    mocks.runAgent.mockImplementation((query: string) => {
+      if (broken && query.includes(TITLES[1])) {
+        broken = false;
+        throw new AgentOutputError("no JSON");
+      }
+      return answerFor(query);
+    });
+
+    expect(await main(ARGV)).toBe(0);
+
+    expect(judgedTitles()).toEqual([TITLES[0], TITLES[1], TITLES[1], TITLES[2]]);
+    expect(readLedgerKinds().filter(entry => entry.kind === "judge-retry")).toEqual([
+      expect.objectContaining({ check: TITLES[1], attempt: 1 }),
+    ]);
+  });
+
+  it("gives no verdict when one test's session stays broken, and asks about no later test", async () => {
+    mocks.runAgent.mockImplementation((query: string) => {
+      if (query.includes(TITLES[1])) throw new AgentOutputError("no JSON");
+      return answerFor(query);
+    });
+
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 4 });
+
+    expect(judgedTitles()).toEqual([TITLES[0], TITLES[1], TITLES[1]]);
+    expect(existsSync(join(outputDir, "dashboard-hermes-judgment.json"))).toBe(false);
+    expect(readLedgerKinds().at(-1)).toMatchObject({ kind: "judge", status: "error" });
+  });
+
+  it("fails the page when a single test fails", async () => {
+    useRunnerBrowsers();
+    mocks.runAgent.mockImplementation((query: string) =>
+      query.includes(TITLES[2])
+        ? { ...answerFor(query, { result: "fail", cause: "PRODUCT_DEFECT", detail: "the list is empty" }), status: "fail", cause: "PRODUCT_DEFECT" }
+        : answerFor(query));
+
+    expect(await main(ARGV)).toBe(1);
+
+    expect(readJudgment()).toMatchObject({ status: "fail", cause: "PRODUCT_DEFECT" });
+    expect(readJudgment().checks.map((check: { result: string }) => check.result)).toEqual(["pass", "pass", "fail"]);
+  });
+
+  it("signs in the adapter's own browser once, and again only after a broken session", async () => {
+    mocks.capabilities.auth = "self-prelogin";
+    await main(ARGV);
+    expect(mocks.prelogin).toHaveBeenCalledTimes(1);
+
+    mocks.prelogin.mockClear();
+    let broken = true;
+    mocks.runAgent.mockImplementation((query: string) => {
+      if (broken && query.includes(TITLES[2])) {
+        broken = false;
+        throw new EnvironmentError("the browser went away");
+      }
+      return answerFor(query);
+    });
+    await main(ARGV);
+    expect(mocks.prelogin).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps each session's prompt in its own file, and none from an earlier run", async () => {
+    const queryFiles = () => readdirSync(outputDir).filter(name => name.includes("-hermes-query")).sort();
+    writeFileSync(join(outputDir, "dashboard-hermes-query-check9.txt"), "an earlier run");
+
+    expect(await main([...ARGV, "--dry-run"])).toBe(0);
+
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+    expect(queryFiles()).toEqual([1, 2, 3].map(n => `dashboard-hermes-query-check${n}.txt`));
+    expect(readFileSync(join(outputDir, "dashboard-hermes-query-check2.txt"), "utf8")).toContain(`### ACTIVE — ${TITLES[1]}`);
+  });
+});
+
 describe("credential decision per adapter auth, session source, flag and env", () => {
   const PASSWORD = "S3cret-pw-value";
   const EMAIL = "qa-auth@test.internal";
@@ -1049,8 +1220,8 @@ describe("upload fixtures offered per check", () => {
     mocks.resolveSpecForJudge.mockReturnValue({
       path: join(outputDir, "dashboard-qa-spec.json"),
       definition: spec,
-      planSource: "spec-live.json",
-      staleness: { ok: true, expected: null, actual: "sha256:abc" },
+      specHash: "sha256:abc",
+      staleness: { ok: true, expected: null, actual: null },
     });
 
     expect(await main([...ARGV, "--dry-run"])).toBe(0);
@@ -1094,18 +1265,6 @@ describe("checkpoint timing wording", () => {
     });
     expect(query).toContain(
       "A pass may quote only text a checkpoint of that check captured: call qa_checkpoint again the moment each quoted state appears, including a transient one such as a processing indicator, before it changes.",
-    );
-  });
-});
-
-describe("truncated source wording", () => {
-  it("forbids a fail resting on behaviour a truncated excerpt does not show", () => {
-    const query = buildBrowseHermesQuery({
-      judgeDocument: "plan",
-      stagingLogin: { authRequired: false, targetUrl: "https://x.test/" },
-    });
-    expect(query).toContain(
-      "An excerpt ending in `// … excerpt truncated` is not the whole check: never `fail` on behaviour the excerpt does not show — use `manual_review`.",
     );
   });
 });

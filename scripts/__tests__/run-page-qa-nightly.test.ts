@@ -11,8 +11,13 @@ import {
   run,
   worstExitCode,
 } from "../run-page-qa-nightly.mjs";
+import { writeCurrentSpecDoc } from "./spec-doc-fixture.mjs";
 
-const SPEC = { scenarios: [{ scenarioId: "s1", tests: [{ title: "renders" }] }] };
+const SPEC = {
+  scenarios: [
+    { scenarioId: "s1", sourceFile: "s1.spec.ts", tests: [{ title: "renders", liveRunPolicy: "executable-readonly" }] },
+  ],
+};
 const SPEC_HASH = hashSpecDefinition(SPEC);
 
 let root: string;
@@ -31,11 +36,15 @@ function writeSpec(page: string) {
   writeFileSync(join(outputDir(page), `${page}-qa-spec.json`), JSON.stringify(SPEC));
 }
 
-function writeLivePlan(page: string, sourceHash: string) {
-  writeFileSync(
-    join(outputDir(page), `${page}-qa-spec-live.json`),
-    JSON.stringify({ sourceHash, scenarios: SPEC.scenarios })
-  );
+/** @returns the document's hash, as the judgment of a run against it records it */
+function writeSpecDoc(page: string, then: string) {
+  const specDir = join(root, "src", "page", page, "__tests__");
+  mkdirSync(specDir, { recursive: true });
+  return writeCurrentSpecDoc(join(specDir, `${page}.qa-spec.md`), {
+    page,
+    definition: SPEC,
+    body: `Given: the page is open\nWhen: read the badge\n${then}; mutations: 0\nNever: no badge`,
+  });
 }
 
 function writeJudgment(page: string, judgment: Record<string, unknown>) {
@@ -207,31 +216,49 @@ describe("review gating", () => {
 });
 
 describe("abstract-ai gating", () => {
-  it("skips abstract-ai when the live plan came from this exact spec", async () => {
+  it("never rewrites a spec document that exists, and judges against it", async () => {
     writeSpec("dashboard");
-    writeLivePlan("dashboard", SPEC_HASH);
+    writeSpecDoc("dashboard", "Then: the badge says Pro");
     writeJudgment("dashboard", { status: "pass", checks: [] });
     const spawned = recorder();
 
     await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
 
-    expect(spawned.stages()).not.toContain("run-hermes-spec-abstractor.mjs");
+    expect(spawned.stages()).toEqual(["extract-page-e2e-spec.mjs", "run-hermes-page-judge.mjs"]);
   });
 
-  it("re-runs abstract-ai when the spec changed, or under --force-abstract", async () => {
+  it("updates an existing document only under --force-abstract", async () => {
     writeSpec("dashboard");
-    writeLivePlan("dashboard", "sha256:stale");
-    const stale = recorder();
-    await run([...ARGS(), "--page=dashboard"], { spawn: stale.spawn });
-    expect(stale.stages()).toContain("run-hermes-spec-abstractor.mjs");
+    writeSpecDoc("dashboard", "Then: the badge says Pro");
+    writeJudgment("dashboard", { status: "pass", checks: [] });
+    const spawned = recorder();
 
-    resetProjectConfigForTests();
-    writeLivePlan("dashboard", SPEC_HASH);
-    const forced = recorder();
-    await run([...ARGS(), "--page=dashboard", "--force-abstract"], {
-      spawn: forced.spawn,
-    });
-    expect(forced.stages()).toContain("run-hermes-spec-abstractor.mjs");
+    await run([...ARGS(), "--page=dashboard", "--force-abstract"], { spawn: spawned.spawn });
+
+    expect(spawned.stages()).toEqual([
+      "extract-page-e2e-spec.mjs",
+      "run-hermes-spec-abstractor.mjs",
+      "run-hermes-page-judge.mjs",
+    ]);
+  });
+
+  it("writes the document of a page that has none, and says nobody reviewed it", async () => {
+    writeSpec("dashboard");
+    const spawned = recorder();
+
+    await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
+
+    expect(spawned.stages()).toContain("run-hermes-spec-abstractor.mjs");
+    expect(vi.mocked(console.warn).mock.calls.flat().join("\n")).toContain("Nobody has reviewed it");
+  });
+
+  it("writes no document under --skip-abstract-ai, even for a page that has none", async () => {
+    writeSpec("dashboard");
+    const spawned = recorder();
+
+    await run([...ARGS(), "--page=dashboard", "--skip-abstract-ai"], { spawn: spawned.spawn });
+
+    expect(spawned.stages()).not.toContain("run-hermes-spec-abstractor.mjs");
   });
 
   it("aborts the page when the spec stage fails", async () => {
@@ -263,11 +290,12 @@ describe("deploy gate", () => {
   it("skips judge and review when staging still runs the build that passed", async () => {
     versionConfig();
     writeSpec("dashboard");
-    writeLivePlan("dashboard", SPEC_HASH);
+    const specDocHash = writeSpecDoc("dashboard", "Then: the badge says Pro");
     writeJudgment("dashboard", {
       status: "pass",
       checks: [],
       specHash: SPEC_HASH,
+      specDocHash,
       stagingBuildId: "build-42",
     });
     const spawned = recorder();
@@ -279,6 +307,28 @@ describe("deploy gate", () => {
 
     expect(code).toBe(0);
     expect(spawned.stages()).toEqual(["extract-page-e2e-spec.mjs"]);
+  });
+
+  it("judges the same build again once a sentence of the document changed", async () => {
+    versionConfig();
+    writeSpec("dashboard");
+    const specDocHash = writeSpecDoc("dashboard", "Then: the badge says Pro");
+    writeJudgment("dashboard", {
+      status: "pass",
+      checks: [],
+      specHash: SPEC_HASH,
+      specDocHash,
+      stagingBuildId: "build-42",
+    });
+    writeSpecDoc("dashboard", "Then: the badge says Team");
+    const spawned = recorder();
+
+    await run([...ARGS(), "--page=dashboard"], {
+      spawn: spawned.spawn,
+      fetch: versionFetch("build-42"),
+    });
+
+    expect(spawned.stages()).toContain("run-hermes-page-judge.mjs");
   });
 
   it("judges anyway on a new build, on --force-judge, or when the endpoint is down", async () => {

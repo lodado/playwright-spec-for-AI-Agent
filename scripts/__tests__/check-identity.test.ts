@@ -79,10 +79,7 @@ describe("stable check identity", () => {
     for (const check of checklist) expect(check.checkId).toMatch(/^chk_[0-9a-f]{16}$/);
     expect(checklist.map(check => check.title)).toEqual(titles);
     const plannedChecks = checklist.map(({ checkId, title }) => ({ checkId, item: title }));
-    const { document } = buildJudgeBrowseDocument({
-      page: "ocr", spec: { scenarios: [] }, plannedChecks,
-      specLiveMarkdown: "# Saved plan",
-    });
+    const document = buildJudgeBrowseDocument({ page: "ocr", plannedChecks, planMarkdown: "### a block" });
     expect(runFixture(document, 1).checks.map(check => check.checkId))
       .toEqual(plannedChecks.map(check => check.checkId));
   });
@@ -134,12 +131,12 @@ describe("stable check identity", () => {
   });
 
   it("includes authoritative IDs beside a saved plan and echoes them in offline runs", () => {
-    const { document } = buildJudgeBrowseDocument({
-      page: "dashboard", spec: { scenarios: [] },
-      specLiveMarkdown: "# Saved plan\n## Check identities\n\n```json\nnull\n```\n### shows score\n",
+    const document = buildJudgeBrowseDocument({
+      page: "dashboard",
+      planMarkdown: "## Check identities\n\n```json\nnull\n```\n### shows score\n",
       plannedChecks: plan,
     });
-    expect(document).toContain("# Saved plan");
+    expect(document).toContain("### shows score");
     expect(document).toContain("## Check identities");
     expect(document).toContain(JSON.stringify(plan));
     const result = runFixture(document, 1);

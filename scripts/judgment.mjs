@@ -12,7 +12,9 @@ import {
   EXIT_OK,
   EXIT_VERDICT_FAIL,
 } from "./errors.mjs";
-import { normalizeBrowseDecision } from "./judge-verdict.mjs";
+import { decideSessions, listRunnerFiles } from "./judge-verdict.mjs";
+
+const RECORDING_LABELS = { tracePath: "trace", harPath: "har", videoPath: "video" };
 
 export function renderMarkdown(judgment) {
   const checkRows = judgment.checks?.length
@@ -75,12 +77,9 @@ export function renderMarkdown(judgment) {
             ? [`- Browserbase session: [${judgment.runnerEvidence.browserProvider.sessionId}](https://www.browserbase.com/sessions/${encodeURIComponent(judgment.runnerEvidence.browserProvider.sessionId)})`]
             : []),
           ...[
-            judgment.runnerEvidence.tracePath &&
-              `- trace: \`${judgment.runnerEvidence.tracePath}\``,
-            judgment.runnerEvidence.harPath &&
-              `- har: \`${judgment.runnerEvidence.harPath}\``,
-            judgment.runnerEvidence.videoPath &&
-              `- video: \`${judgment.runnerEvidence.videoPath}\``,
+            ...listRunnerFiles(judgment.runnerEvidence)
+              .filter(({ kind }) => kind in RECORDING_LABELS)
+              .map(({ kind, path }) => `- ${RECORDING_LABELS[kind]}: \`${path}\``),
             `- screenshots: ${judgment.runnerEvidence.screenshots?.length ?? 0}`,
             `- aria snapshots: ${judgment.runnerEvidence.ariaSnapshots?.length ?? 0}`,
             ...(judgment.runnerEvidence.violations ?? []).map(
@@ -121,14 +120,16 @@ function summarizeAccountState(accountState) {
  * The judgment record, before the shell stamps its schema. `io` is the
  * evidence file access (`evidenceIo` of node-io.mjs).
  *
- * @param {{ run: any, plan: any, result: any, accountState: any, judgedAt: string }} inputs
+ * `result.sessions` holds one entry per AI session: its answer, the checks it
+ * covered and the evidence it may cite. `result.runnerEvidence` is the record
+ * of the whole run.
+ *
+ * @param {{ run: any, plan: any, result: { sessions: any[], runnerEvidence: any, violations: any[] }, accountState: any, judgedAt: string }} inputs
  * @param {{ io: { fileExists: (path: string) => boolean, readText: (path: string) => string } }} ports
  */
 export function buildJudgment({ run, plan, result, accountState, judgedAt }, { io }) {
-  const decision = normalizeBrowseDecision(result.raw, {
+  const decision = decideSessions(result.sessions, {
     ...io,
-    plannedChecks: plan.plannedChecks,
-    runnerEvidence: result.runnerEvidence,
     // A page judged in a state nobody asked for was not the test anyone
     // planned, so the run does not get to be green — but the reading still
     // stands, so this lowers the verdict instead of quarantining the run.
@@ -145,6 +146,7 @@ export function buildJudgment({ run, plan, result, accountState, judgedAt }, { i
     targetPath: run.targetPath,
     planSource: plan.planSource,
     specHash: plan.specHash,
+    specDocHash: plan.specDocHash,
     accountState: summarizeAccountState(accountState),
     notApplicable: plan.notApplicable,
     status: decision.status,

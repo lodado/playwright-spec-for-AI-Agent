@@ -46,7 +46,7 @@ const BODY = {
 function write(markdown: string | null, tests: ReturnType<typeof testsOf>, options = {}) {
   const update = planSpecDocUpdate(compareSpecDoc(markdown, tests), options);
   const written = new Map(
-    update.write.map(test => [test.checkId, { body: BODY[test.title] ?? `Given: g\nWhen: w\nThen: t\nNever: n` }])
+    update.write.map(test => [test.checkId, { body: BODY[test.title] ?? `Given: g\nWhen: w\nThen: t\nNever: n; mutations: 0` }])
   );
   return { update, markdown: applySpecDocUpdate(markdown, { page: "billing", tests, update, written }) };
 }
@@ -156,6 +156,29 @@ describe("a block a person edited whose test then changes", () => {
     expect(titles(planSpecDocUpdate(compareSpecDoc(kept, again), {}).conflicts)).toEqual(["lists invoices newest first"]);
   });
 
+  // The old sentences may plan a click the new policy forbids.
+  it("to refuse keep when the test's policy changed, until the block names the new one", () => {
+    const narrowed = testsOf(source({ exportPolicy: "readonly" }));
+    const old = freshDoc().replace("press Export", "press Export twice");
+    const refused = planSpecDocUpdate(compareSpecDoc(old, narrowed), { onConflict: "keep" });
+    expect(refused.keep).toEqual([]);
+    expect(refused.conflicts).toEqual([
+      { title: "exports the invoices", reason: expect.stringContaining('from "safe-interaction" to "readonly"') },
+    ]);
+
+    const block = blockOf(old, "exports the invoices");
+    const adapted = old.replace(
+      block,
+      block
+        .replace("Policy: safe-interaction", "Policy: readonly")
+        .replace("press Export twice", "look at the Export button")
+        .replace("no message appears", "the button is missing; mutations: 0")
+    );
+    const { update, markdown } = write(adapted, narrowed, { onConflict: "keep" });
+    expect(titles(update.keep)).toEqual(["exports the invoices"]);
+    expect(() => assertSpecDocCurrent(markdown, narrowed, { page: "billing", path: "x" })).not.toThrow();
+  });
+
   it("to be rewritten under rewrite", () => {
     const { markdown } = write(edited(), changed(), { onConflict: "rewrite" });
     expect(markdown).not.toContain("the newest invoice is on top.");
@@ -215,6 +238,10 @@ describe("a document a person broke", () => {
     expect(refuse(doc.replace(block, broken))).toThrow(new RegExp(`exports the invoices.*${name}`, "is"));
   });
 
+  it("to be refused when a readonly block no longer says that it writes nothing", () => {
+    expect(refuse(freshDoc().replace(" mutations: 0", ""))).toThrow(/lists invoices newest first.*mutations: 0/s);
+  });
+
   it("to be refused when a block's title no longer names its test", () => {
     expect(refuse(freshDoc().replace("### ACTIVE — exports the invoices", "### ACTIVE — exports everything"))).toThrow(/exports the invoices/);
   });
@@ -233,7 +260,7 @@ describe("a block the agent failed to write", () => {
   it("to be judged as it stands but written again on the next run", () => {
     const tests = testsOf(source());
     const update = planSpecDocUpdate(compareSpecDoc(null, tests), {});
-    const written = new Map(tests.map((test, index) => [test.checkId, { body: "Given: a\nWhen: b\nThen: c\nNever: d", placeholder: index === 0 }]));
+    const written = new Map(tests.map((test, index) => [test.checkId, { body: "Given: a\nWhen: b\nThen: c\nNever: d; mutations: 0", placeholder: index === 0 }]));
     const markdown = applySpecDocUpdate(null, { page: "billing", tests, update, written });
     expect(() => assertSpecDocCurrent(markdown, tests, { page: "billing", path: "x" })).not.toThrow();
     expect(titles(planSpecDocUpdate(compareSpecDoc(markdown, tests), {}).write)).toEqual(["lists invoices newest first"]);

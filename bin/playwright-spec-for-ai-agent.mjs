@@ -225,7 +225,7 @@ const FLAG_HELP = {
   "--account-notes": ["--account-notes=<text>", "Free-text note forwarded to the agent prompt"],
   "--with-slack": ["--with-slack", "Post to Slack on fail/manual_review"],
   "--with-issues": ["--with-issues", "File/close a GitHub issue per page that needs action"],
-  "--skip-abstract-ai": ["--skip-abstract-ai", "Reuse the existing live plan"],
+  "--skip-abstract-ai": ["--skip-abstract-ai", "Never write a spec document, even when the page has none"],
   "--skip-review": ["--skip-review", "Stop after judge; do not run the review pass"],
   "--non-interactive": ["--non-interactive", "Skip prompts (CI); --yes and -y are aliases"],
   "--channel": ["--channel=<name>", "Log in with real Chrome/Edge instead of bundled Chromium"],
@@ -247,7 +247,7 @@ const FLAG_HELP = {
   "--pages": ["--pages=<a,b>", "Run these pages instead of one --page"],
   "--all": ["--all", "Run every page in the config's `pages` block"],
   "--review-on": ["--review-on=<mode>", "fail (default) | always | never — when to run the review stage"],
-  "--force-abstract": ["--force-abstract", "Re-run abstract-ai even when the spec is unchanged"],
+  "--force-abstract": ["--force-abstract", "Update the page's spec document before judging"],
   "--force-judge": ["--force-judge", "Judge even when the deploy and spec are unchanged"],
   "--strict-config": ["--strict-config", "Turn config warnings into errors (env: QA_STRICT_CONFIG=1)"],
 };

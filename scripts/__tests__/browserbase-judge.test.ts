@@ -8,8 +8,8 @@ const mocks = vi.hoisted(() => ({ run: vi.fn(), worker: vi.fn(), localRun: vi.fn
 vi.mock("../ai-agent-adapter.mjs", () => ({ prepareAdapter: async () => ({ name: "test", capabilities: { auth: mocks.auth, supportsMaxTurns: true, blocksEventLoop: true } }), runAgent: mocks.localRun, runAgentAsync: mocks.localRun }));
 vi.mock("../browser-provider.mjs", async importOriginal => ({ ...await importOriginal<any>(), launchBrowserbaseSession: mocks.launch }));
 vi.mock("../browserbase-agent-runner.mjs", () => ({ runBrowserbaseAgent: mocks.worker }));
-vi.mock("../resolve-spec-for-judge.mjs", () => ({ resolveSpecForJudge: mocks.resolve }));
-vi.mock("../qa-spec-artifacts.mjs", () => ({ loadSpecSourceFiles: () => ({}), buildUploadFixturesPayload: () => ({ defaults: {}, byCheckId: {} }) }));
+vi.mock("../resolve-spec-for-judge.mjs", () => ({ resolveSpecForJudge: mocks.resolve, readSpecDocument: () => ({ source: "dashboard.qa-spec.md", hash: "sha256:doc", planFor: () => "### ACTIVE — shows score" }) }));
+vi.mock("../qa-spec-artifacts.mjs", () => ({ buildUploadFixturesPayload: () => ({ defaults: {}, byCheckId: {} }) }));
 import { main } from "../run-hermes-page-judge.mjs";
 let root: string, oldCwd: string, output: string, close: any;
 const original = { ...process.env };
@@ -17,13 +17,12 @@ const base = "https://staging.example.test";
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bb-judge-")); oldCwd = process.cwd(); process.chdir(root);
   resetProjectConfigForTests(); output = join(root, "__QA__", "dashboard"); mkdirSync(output, { recursive: true });
-  writeFileSync(join(output, "dashboard-qa-spec-live.md"), "## Plan\n### ACTIVE — shows score\n");
   Object.assign(process.env, { QA_BROWSER_PROVIDER: "browserbase", BROWSERBASE_API_KEY: "TOPSECRET", BROWSERBASE_PROJECT_ID: "project-1", STAGING_QA_BASE_URL: base, QA_OUTPUT_DIR: output, CI: "true" });
   delete process.env.STAGING_QA_EMAIL; delete process.env.STAGING_QA_PASSWORD; delete process.env.QA_BROWSER_CDP_URL; delete process.env.BROWSER_CDP_URL;
   mocks.auth = "cdp-attach";
   mocks.localRun.mockReset();
   mocks.worker.mockReset().mockImplementation(async (session, ...args) => withBrowserbaseAgentEnv(session, () => mocks.run(...args)));
-  mocks.resolve.mockReturnValue({ path: join(output, "dashboard-qa-spec.json"), planSource: "spec-live.json", staleness: { ok: true, expected: null, actual: "sha256:abc" }, definition: { scenarios: [{ scenarioId: "ACTIVE", tests: [{ title: "shows score", checkId: "score", liveRunPolicy: "executable-readonly", stagingMode: "read-only", expectations: [] }] }] } });
+  mocks.resolve.mockReturnValue({ path: join(output, "dashboard-qa-spec.json"), specHash: "sha256:abc", staleness: { ok: true, expected: null, actual: null }, definition: { scenarios: [{ scenarioId: "ACTIVE", tests: [{ title: "shows score", checkId: "score", liveRunPolicy: "executable-readonly", stagingMode: "read-only", expectations: [] }] }] } });
   mocks.run.mockReset().mockImplementation(() => ({ status: "manual_review", cause: "SPEC_GAP", summary: "TOPSECRET", checks: [{ item: "shows score", result: "manual_review", cause: "SPEC_GAP", confidence: "low", detail: "visible", evidenceRefs: [] }], evidence: [] }));
   const evidence = { screenshots: [], ariaSnapshots: [], violations: [], tracePath: null, harPath: null, videoPath: null, browserProvider: { name: "browserbase", sessionId: "session-1" } };
   close = vi.fn(async () => evidence);
@@ -155,9 +154,24 @@ describe("Browserbase judge boundary", () => {
     mocks.run.mockImplementation((_query: string, _turns: number, options: any) => {
       expect(process.env.BROWSER_CDP_URL).toContain("TOPSECRET");
       expect(options.secrets).toContain("TOPSECRET");
-      return options.requiredKeys.includes("state") ? { state: "ACTIVE", confidence: "high", evidence: "dashboard" } : { status: "manual_review", cause: "SPEC_GAP", checks: [], evidence: [] };
+      return options.requiredKeys.includes("state") ? { state: "ACTIVE", confidence: "high", evidence: 'the badge reads "Pro plan"' } : { status: "manual_review", cause: "SPEC_GAP", checks: [], evidence: [] };
+    });
+    await main(args);
+    // One detection, then one session: only the detected state's test is judged.
+    expect(mocks.run).toHaveBeenCalledTimes(2); expect(mocks.launch).toHaveBeenCalledTimes(1); expect(close).toHaveBeenCalledTimes(1);
+  });
+  it("runs the session of every test in the one rented browser and closes it after the last", async () => {
+    save();
+    const { scenarios } = mocks.resolve().definition;
+    scenarios[0].tests.push({ ...scenarios[0].tests[0], title: "shows badge", checkId: "badge" });
+    mocks.run.mockImplementation(() => {
+      expect(close).not.toHaveBeenCalled();
+      return { status: "manual_review", cause: "SPEC_GAP", checks: [], evidence: [] };
     });
     await main(args);
     expect(mocks.run).toHaveBeenCalledTimes(2); expect(mocks.launch).toHaveBeenCalledTimes(1); expect(close).toHaveBeenCalledTimes(1);
+    const judgment = JSON.parse(readFileSync(join(output, "dashboard-hermes-judgment.json"), "utf8"));
+    expect(judgment.coverage).toMatchObject({ planned: 2, missing: ["shows score", "shows badge"] });
+    expect(judgment.runnerEvidence.browserProvider.sessionId).toBe("session-1");
   });
 });

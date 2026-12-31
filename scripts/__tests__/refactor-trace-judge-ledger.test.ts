@@ -43,12 +43,12 @@ vi.mock("../qa-browser-session.mjs", () => ({
 }));
 
 vi.mock("../qa-spec-artifacts.mjs", () => ({
-  loadSpecSourceFiles: () => ({}),
   buildUploadFixturesPayload: () => ({ projectRoot: "/tmp", defaults: {}, byCheckId: {} }),
 }));
 
 vi.mock("../resolve-spec-for-judge.mjs", () => ({
   resolveSpecForJudge: mocks.resolveSpecForJudge,
+  readSpecDocument: () => ({ source: "dashboard.qa-spec.md", hash: "sha256:doc", planFor: () => "### ACTIVE — a check" }),
 }));
 
 import { main } from "../run-hermes-page-judge.mjs";
@@ -132,8 +132,8 @@ beforeEach(() => {
   mocks.resolveSpecForJudge.mockReset().mockReturnValue({
     path: join(outputDir, "dashboard-qa-spec.json"),
     definition: SPEC,
-    planSource: "spec-live.json",
-    staleness: { ok: true, expected: null, actual: "sha256:abc" },
+    specHash: "sha256:abc",
+    staleness: { ok: true, expected: null, actual: null },
   });
 });
 

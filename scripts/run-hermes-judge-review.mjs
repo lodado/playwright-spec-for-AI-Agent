@@ -58,6 +58,23 @@ function configuredReviewSecrets() {
     .map(([, value]) => value);
 }
 
+/**
+ * Only so many snapshots fit in a review. A run captures several per check, so
+ * the ones a verdict cites go in before the ones nobody cited.
+ */
+export function citedFirst(runnerEvidence, checks = []) {
+  if (!Array.isArray(runnerEvidence?.ariaSnapshots)) return runnerEvidence;
+  const cited = new Set((Array.isArray(checks) ? checks : []).flatMap(check => check?.evidenceRefs ?? []));
+  const isCited = path => cited.has(path);
+  return {
+    ...runnerEvidence,
+    ariaSnapshots: [
+      ...runnerEvidence.ariaSnapshots.filter(isCited),
+      ...runnerEvidence.ariaSnapshots.filter(path => !isCited(path)),
+    ],
+  };
+}
+
 /** Read only runner-owned text snapshots inside the run evidence directory. */
 export function readRunnerAriaSnapshots({ runnerEvidence, evidenceDir, secrets = configuredReviewSecrets() }) {
   let root;
@@ -298,7 +315,10 @@ export async function run(argv) {
     planMarkdown,
     judgment,
     evidenceFiles: listRunnerEvidenceFiles(judgment.runnerEvidence),
-    ariaSnapshots: readRunnerAriaSnapshots({ runnerEvidence: judgment.runnerEvidence, evidenceDir: paths.evidenceDir }),
+    ariaSnapshots: readRunnerAriaSnapshots({
+      runnerEvidence: citedFirst(judgment.runnerEvidence, judgment.checks),
+      evidenceDir: paths.evidenceDir,
+    }),
     suspiciousAria: listSuspiciousAria(judgment.runnerEvidence),
     ledgerEntries: judgment.runId
       ? readLedger(paths.runsLedger, { io: ledgerIo }).filter(

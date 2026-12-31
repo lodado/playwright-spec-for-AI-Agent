@@ -200,7 +200,7 @@ async function stepProvenance(state, event) {
   const stamp = { StampMatches: "matches", StampDiffers: "differs", StampAbsent: "absent" }[event.stamp.$]
   if (state.phase.$ === "AtJudge") {
     const result = await enterJudgeStage(stamp)
-    return { ...state, phase: result.entered ? { $: "AtReview" } : refused(result, /abstract-ai/, "RerunAbstract") }
+    return { ...state, phase: result.entered ? { $: "AtReview" } : refused(result, /spec-doc --page=/, "RerunAbstract") }
   }
   if (state.phase.$ === "AtReview") {
     const result = await enterReviewStage(stamp)

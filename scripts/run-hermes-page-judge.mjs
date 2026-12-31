@@ -6,12 +6,13 @@
  *   npx playwright-spec-for-ai-agent judge --page=pricing --target-path=/pricing
  */
 import {
-  existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { resolve } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareAdapter, runAgentAsync } from "./ai-agent-adapter.mjs";
 import { inspectUploadFixtures, assertUploadAdapter, preflightUploads } from "./qa-upload-preflight.mjs";
@@ -35,7 +36,12 @@ import {
   resolveFixturePaths,
   isPlaceholderBaseUrl,
 } from "./hermes-qa-project-config.mjs";
-import { analyzeHarViolations, buildEvidenceManifest } from "./judge-verdict.mjs";
+import {
+  analyzeHarViolations,
+  buildEvidenceManifest,
+  mergeRunnerEvidence,
+  shareRunnerEvidence,
+} from "./judge-verdict.mjs";
 import { decideAuthMode, prepareJudgePlan as decideJudgePlan } from "./judge-plan.mjs";
 import {
   buildJudgment,
@@ -44,7 +50,7 @@ import {
   verdictExitCode,
 } from "./judgment.mjs";
 import { envValue, evidenceIo, ledgerIo } from "./node-io.mjs";
-import { resolveSpecForJudge } from "./resolve-spec-for-judge.mjs";
+import { readSpecDocument, resolveSpecForJudge } from "./resolve-spec-for-judge.mjs";
 import { seedAsideSession, seedProfileSession, readStorageState, cookiesForOrigin, buildLocalStorageEntries } from "./qa-session-seed.mjs";
 import {
   buildStateDetectionQuery,
@@ -53,7 +59,6 @@ import {
   parseStateOverride,
   reconcileState,
   scenarioHints,
-  scopePlanMarkdown,
   selectableScenarioIds,
   UNKNOWN_STATE,
 } from "./judge-state-detection.mjs";
@@ -77,16 +82,12 @@ import {
 import { clearRunInvalid, markRunInvalid } from "./qa-run-invalid.mjs";
 import { resolveStagingQaConfig } from "./staging-qa-prompt.mjs";
 import { buildJudgeBrowseDocument } from "./qa-spec-judge-document.mjs";
-import {
-  buildUploadFixturesPayload,
-  loadSpecSourceFiles,
-} from "./qa-spec-artifacts.mjs";
+import { buildUploadFixturesPayload } from "./qa-spec-artifacts.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
   parsePageArg,
   resolveJudgeTarget,
-  resolveSpecDir,
 } from "./page-qa-paths.mjs";
 
 const PREFLIGHT_TIMEOUT_MS = 10_000;
@@ -156,9 +157,10 @@ export function buildBrowseHermesQuery({
     "- Never treat a loading, skeleton, or mid-transition state as evidence that something is missing — re-observe once settled before marking `fail`.",
     "- When a test explicitly checks a transient progress/loading state, capture it immediately while visible, then separately observe completion.",
     "- A failed click or stale element ref is not a product defect. Refresh the snapshot, identify the exact row by a unique document/task ID or href, confirm the action succeeded, then compare the selected row, header, viewer and result. Same-named rows are not interchangeable; ambiguous selection is manual_review.",
-    "- Pick **one** scenario that matches the live account, plus every **Always run** scenario.",
+    "- This session covers only the test in the plan below. Other sessions cover the page's other tests; never report on them.",
+    "- When the test does not belong to this account, or its precondition is not on the page, report `skip` with `\"skipReason\": \"not-applicable\"` and quote what the account or page shows. When you could not reach or operate the page at all (a login page, an error page, a tool failure), report `skip` with `\"skipReason\": \"blocked\"`.",
     "- Never mutate subscription or billing (no checkout, cancel, or confirm on destructive dialogs).",
-    "- For **Safe interaction** tests: follow Playwright source in the plan; dismiss risky dialogs with Esc only.",
+    "- For **Safe interaction** tests: perform the plan's When steps; dismiss risky dialogs with Esc only.",
     "- `@qa-live-policy: safe-interaction` tests are mandatory to execute.",
     "- Do not mark `safe-interaction` checks as `skip` for quota/credit caution alone; execute once and judge outcome with evidence.",
     "- For **Mocked in CI** (`judgment-mock-api`) tests:",
@@ -173,7 +175,6 @@ export function buildBrowseHermesQuery({
     "- A check's `context` lists its enclosing describe titles; an `as is:` entry is its precondition. When the page is not in that state (the target record is in another status, the control the When needs is absent), the product was never tested: report `skip` with cause `ENVIRONMENT_DEFECT` and quote what the page shows instead. Never report `fail` for an action you did not perform or an outcome you could not observe.",
     "- For other semantic / abstracted expectations: same rule — reasonable for intent → pass; ambiguous → manual_review.",
     "- If blocked on live → **skip**.",
-    "- An excerpt ending in `// … excerpt truncated` is not the whole check: never `fail` on behaviour the excerpt does not show — use `manual_review`.",
     "",
     "## Evidence rules (enforced after you answer)",
     "- When qa_checkpoint is available, call it with the exact checkId and current full URL immediately after each check, BEFORE closing a dialog, navigating away or changing state. Copy its evidenceRefs into the result. A pass may quote only text a checkpoint of that check captured: call qa_checkpoint again the moment each quoted state appears, including a transient one such as a processing indicator, before it changes.",
@@ -184,7 +185,7 @@ export function buildBrowseHermesQuery({
     "- `evidenceRefs` may name artifacts captured by the runner in this run; never invent paths or cite earlier runs. Leave it `[]` when unknown; verified ARIA quotes will be linked automatically. Final snapshots may not retain earlier screens, so report unavailable evidence honestly.",
     "",
     "## Cause classification",
-    "- For asynchronous actions, respect the source observation timeout and keep observing the same document until completion/error or that budget expires. Re-snapshot after processing changes before deciding a later step is blocked.",
+    "- For asynchronous actions, respect the waiting time the plan states and keep observing the same document until completion/error or that budget expires. Re-snapshot after processing changes before deciding a later step is blocked.",
     "- A displayed zero credit balance is not proof that a request was blocked. Require a rejected request or an explicit blocking error before blaming credits or assigning ENVIRONMENT_DEFECT; successful job/result responses contradict that explanation.",
     "Every non-pass check, and the top-level verdict, needs a `cause` from exactly these:",
     "- `PRODUCT_DEFECT` — the application under test is wrong.",
@@ -212,7 +213,7 @@ export function buildBrowseHermesQuery({
     "## Response format (JSON only for your final message)",
     "After browsing, reply with **only** one raw JSON object (no markdown fences).",
     "`detail` comes before `result` on purpose: write down what you observed, then decide.",
-    '{ "status": "pass"|"fail"|"manual_review", "cause": "PRODUCT_DEFECT"|"SPEC_GAP"|"ENVIRONMENT_DEFECT"|"HARNESS_DEFECT"|"NONE", "summary": "...", "checks": [{ "item": "<exact test title>", "detail": "what you observed, quoting exact values", "result": "pass"|"fail"|"skip"|"manual_review", "confidence": "high"|"medium"|"low", "cause": "PRODUCT_DEFECT"|"SPEC_GAP"|"ENVIRONMENT_DEFECT"|"HARNESS_DEFECT"|"NONE", "evidenceRefs": ["..."], "uploadRefs": ["<runner receiptId when uploading>"] }], "evidence": ["..."], "recommendedAction": "...", "source": "hermes-agent" }',
+    '{ "status": "pass"|"fail"|"manual_review", "cause": "PRODUCT_DEFECT"|"SPEC_GAP"|"ENVIRONMENT_DEFECT"|"HARNESS_DEFECT"|"NONE", "summary": "...", "checks": [{ "item": "<exact test title>", "detail": "what you observed, quoting exact values", "result": "pass"|"fail"|"skip"|"manual_review", "skipReason": "not-applicable"|"blocked" (only for a skip), "confidence": "high"|"medium"|"low", "cause": "PRODUCT_DEFECT"|"SPEC_GAP"|"ENVIRONMENT_DEFECT"|"HARNESS_DEFECT"|"NONE", "evidenceRefs": ["..."], "uploadRefs": ["<runner receiptId when uploading>"] }], "evidence": ["..."], "recommendedAction": "...", "source": "hermes-agent" }',
     "",
     "---",
     "",
@@ -241,7 +242,7 @@ async function detectAccountState({
   override,
   remoteSession = null,
 }) {
-  const resolved = resolveSpecForJudge(paths);
+  const resolved = resolveSpecForJudge(paths, page);
   const scenarioIds = selectableScenarioIds(resolved?.definition);
   const expected = config.expectedAccountState || null;
 
@@ -279,7 +280,8 @@ async function detectAccountState({
       : await runAgentAsync(query, maxTurns, options);
     detection = normalizeStateDetection(raw, { scenarioIds });
   } catch (error) {
-    // Detection is an optimisation. Losing it costs prompt size, not correctness.
+    // Detection is an optimisation. Losing it costs one session per test of the
+    // other states, not correctness.
     console.warn(`State detection failed, judging every scenario: ${error.message}`);
     return null;
   }
@@ -313,15 +315,11 @@ async function detectAccountState({
  */
 const JUDGE_PLAN_PORTS = {
   resolveSpecForJudge,
+  readSpecDocument,
   buildStagingLogin: buildHermesStagingLogin,
-  loadSpecSourceFiles: page => loadSpecSourceFiles(resolveSpecDir(page)),
   buildUploadFixturesPayload,
   inspectUploadFixtures,
   resolveFixturePaths,
-  scopeSavedPlan: (paths, scenarioIds) =>
-    existsSync(paths.specLiveMd)
-      ? scopePlanMarkdown(readFileSync(paths.specLiveMd, "utf8"), scenarioIds)
-      : null,
   buildJudgeDocument: buildJudgeBrowseDocument,
   buildQuery: buildBrowseHermesQuery,
 };
@@ -329,8 +327,8 @@ const JUDGE_PLAN_PORTS = {
 /**
  * The plan without writing it. The preflight plan uses this: it only has to
  * prove the run is judgeable, and writing it would leave a plan on disk for a
- * run that never reached the final one. A live plan stamped with another
- * `spec` revision is refused with exit 2, naming the command to re-run.
+ * run that never reached the final one. Tests that changed after `spec` read
+ * them are refused with exit 2, naming the command to re-run.
  */
 function buildJudgePlan({ accountState, ...inputs }) {
   const prepared = decideJudgePlan(
@@ -346,11 +344,11 @@ function buildJudgePlan({ accountState, ...inputs }) {
       describeHashMismatch({
         expected: prepared.mismatch.expected,
         actual: prepared.mismatch.actual,
-        producer: "abstract-ai",
+        producer: "spec",
         consumer: "judge",
       }),
       {
-        hint: `Re-run: npx playwright-spec-for-ai-agent abstract-ai --page=${inputs.page}`,
+        hint: `The test files changed. Re-run: npx playwright-spec-for-ai-agent spec-doc --page=${inputs.page}`,
       }
     );
   }
@@ -358,9 +356,9 @@ function buildJudgePlan({ accountState, ...inputs }) {
 }
 
 /**
- * Everything needed to run (or dry-run) the judge: resolved plan, prompt, turn
- * budget, and the planned-check list the verdict floor is measured against.
- * Writes the plan document `review` later reads.
+ * Everything needed to run (or dry-run) the judge: the AI sessions with their
+ * prompts and turn budgets, and the planned-check list the verdict floor is
+ * measured against. Writes the plan document `review` later reads.
  */
 export function prepareJudgePlan(inputs) {
   const { plan, planMarkdown } = buildJudgePlan(inputs);
@@ -393,7 +391,7 @@ async function launchRunnerBrowser({
   page,
   paths,
   plan,
-  runId,
+  label,
   allowedOrigins,
   blockMutations,
 }) {
@@ -413,47 +411,49 @@ async function launchRunnerBrowser({
   return launchAuthenticatedBrowser({
     recordVideoDir: process.env.QA_RECORD_VIDEO ? paths.videosDir : null,
     evidenceDir: paths.evidenceDir,
-    label: `${paths.slug}-${runId}`,
+    label,
     allowedOrigins,
     blockMutations,
     sessionCookies,
   });
 }
 
+/** Sign in the browser an adapter owns; every AI session of the run then uses it. */
+function signInAdapterBrowser({ page, plan, adapter, config }) {
+  const storageStatePath = getStorageStatePath(page);
+  if (storageStatePath) {
+    // No login form to drive: the project already mints its session (an e2e
+    // auth setup, a signed cookie). Replay that state into the adapter's own
+    // browser instead of typing credentials it would have no field for.
+    const origin = new URL(plan.stagingLogin.targetUrl).origin;
+    const seeded = seedAsideSession({ storageStatePath, origin });
+    console.log(
+      `Session seeded from ${storageStatePath} (${seeded.cookies} cookie(s)).`
+    );
+    return;
+  }
+  // The adapter drives its own persistent browser profile: log it in over
+  // its own channel so credentials stay out of argv and out of the prompt.
+  adapter.prelogin?.({
+    loginUrl: plan.stagingLogin.loginUrl,
+    email: config.email,
+    password: config.password,
+  });
+}
+
+/** One attempt at one AI session, in a browser of its own unless it is remote. */
 async function executeJudge({
   page,
   paths,
   plan,
+  judgeSession,
+  label,
   adapter,
-  config,
   preauthenticated,
   allowedOrigins,
   attachUrl,
-  runId,
   remoteSession = null,
 }) {
-  if (preauthenticated && adapter.capabilities.auth === "self-prelogin") {
-    const storageStatePath = getStorageStatePath(page);
-    if (storageStatePath) {
-      // No login form to drive: the project already mints its session (an e2e
-      // auth setup, a signed cookie). Replay that state into the adapter's own
-      // browser instead of typing credentials it would have no field for.
-      const origin = new URL(plan.stagingLogin.targetUrl).origin;
-      const seeded = seedAsideSession({ storageStatePath, origin });
-      console.log(
-        `Session seeded from ${storageStatePath} (${seeded.cookies} cookie(s)).`
-      );
-    } else {
-      // The adapter drives its own persistent browser profile: log it in over
-      // its own channel so credentials stay out of argv and out of the prompt.
-      adapter.prelogin?.({
-        loginUrl: plan.stagingLogin.loginUrl,
-        email: config.email,
-        password: config.password,
-      });
-    }
-  }
-
   // Live `context.route` interception needs this process's event loop, and a
   // blocking adapter (spawnSync) freezes it for the whole run — enabling the
   // guards there deadlocks the browser. Blocking adapters get the same coverage
@@ -468,14 +468,14 @@ async function executeJudge({
         await connectExistingBrowser({
           cdpUrl: attachUrl,
           evidenceDir: paths.evidenceDir,
-          label: `${paths.slug}-${runId}`,
+          label,
         })
       : preauthenticated
         ? await launchRunnerBrowser({
             page,
             paths,
             plan,
-            runId,
+            label,
             allowedOrigins: liveInterception ? allowedOrigins : [],
             blockMutations: liveInterception && plan.readOnly,
           })
@@ -489,8 +489,8 @@ async function executeJudge({
   let browserTools;
   try {
     if (session && servesQaBrowserTools(adapter)) {
-      browserTools = await startQaBrowserTools({ session, plannedChecks: plan.plannedChecks,
-        allowedOrigins, evidenceDir: paths.evidenceDir, label: `${paths.slug}-${runId}`, secrets: plan.secrets });
+      browserTools = await startQaBrowserTools({ session, plannedChecks: judgeSession.plannedChecks,
+        allowedOrigins, evidenceDir: paths.evidenceDir, label, secrets: plan.secrets });
     }
     const options = {
       paths,
@@ -498,12 +498,13 @@ async function executeJudge({
       requiredKeys: ["status"],
       mode: "browse",
       ...(browserTools ? { browserTools: { url: browserTools.url, token: browserTools.token } } : session && !remoteSession ? {
-        captureEvidence: () => session.capture(`${paths.slug}-${runId}-checkpoint-${++checkpoint}`),
+        captureEvidence: () => session.capture(`${label}-checkpoint-${++checkpoint}`),
       } : {}),
     };
+    const { query, maxTurns } = judgeSession;
     raw = remoteSession || browserTools
-      ? await runBrowserbaseAgent(session, plan.query, plan.maxTurns, options)
-      : await runAgentAsync(plan.query, plan.maxTurns, options);
+      ? await runBrowserbaseAgent(session, query, maxTurns, options)
+      : await runAgentAsync(query, maxTurns, options);
   } finally {
     try { await browserTools?.close(); }
     finally {
@@ -526,6 +527,85 @@ async function executeJudge({
   }
 
   return { raw, runnerEvidence, violations };
+}
+
+const SESSION_FILE = /^-hermes-(?:query|raw-output)(?:-check\d+)?\.txt$/;
+
+/** Prompts and answers of an earlier run must not read as this run's. */
+function clearSessionFiles({ outputDir, slug }) {
+  for (const file of readdirSync(outputDir)) {
+    if (file.startsWith(slug) && SESSION_FILE.test(file.slice(slug.length))) {
+      rmSync(join(outputDir, file), { force: true });
+    }
+  }
+}
+
+/** Where one AI session keeps its prompt and answer; a lone session keeps the plain names. */
+function sessionFiles(paths, suffix) {
+  const named = path => {
+    const { dir, name, ext } = parse(path);
+    return join(dir, `${name}${suffix}${ext}`);
+  };
+  return { ...paths, hermesQuery: named(paths.hermesQuery), hermesRawOutput: named(paths.hermesRawOutput) };
+}
+
+function sessionSuffix(plan, index) {
+  return plan.sessions.length > 1 ? `-check${index + 1}` : "";
+}
+
+/**
+ * Every AI session of the plan, one after another: they share one signed-in
+ * account, and two browsers cannot hold one profile. A failed session is
+ * retried alone; one that stays broken ends the run, because a page judged in
+ * part has no verdict.
+ */
+async function runJudgeSessions(run, plan, remoteSession) {
+  const { page, paths, adapter, config, preauthenticated, allowedOrigins, attachUrl, runId } = run;
+  const ownsLogin = preauthenticated && adapter.capabilities.auth === "self-prelogin";
+  let signedIn = false;
+  const finished = [];
+  clearSessionFiles(paths);
+  for (const [index, judgeSession] of plan.sessions.entries()) {
+    const suffix = sessionSuffix(plan, index);
+    if (suffix) console.log(`Check ${index + 1}/${plan.sessions.length}: ${judgeSession.plannedChecks[0].item}`);
+    const outcome = await executeWithRetries(
+      async () => {
+        if (ownsLogin && !signedIn) signInAdapterBrowser({ page, plan, adapter, config });
+        // A failed attempt may have lost the login, so the next one signs in again.
+        signedIn = false;
+        const attempt = await executeJudge({
+          page,
+          paths: sessionFiles(paths, suffix),
+          plan,
+          judgeSession,
+          label: `${paths.slug}-${runId}${suffix}`,
+          adapter,
+          preauthenticated,
+          allowedOrigins,
+          attachUrl,
+          remoteSession,
+        });
+        signedIn = true;
+        return attempt;
+      },
+      {
+        onRetry: entry => {
+          appendRunEvent(paths.runsLedger, {
+            runId,
+            kind: "judge-retry",
+            ...entry,
+            ...(suffix ? { check: judgeSession.plannedChecks[0].item } : {}),
+          }, { io: ledgerIo });
+          // oracle:side-effect the retry log the loop printed at 9b2031c, moved out of the core retry loop
+          console.warn(
+            `Judge attempt ${entry.attempt} failed (${entry.reason}): ${entry.error}\nRetrying.`
+          );
+        },
+      }
+    );
+    finished.push({ ...outcome, plannedChecks: judgeSession.plannedChecks });
+  }
+  return finished;
 }
 
 /** Zero-LLM reachability check: an outage must not be judged as a product bug. */
@@ -684,15 +764,18 @@ function formatDryRunSummary(run, plan) {
     `  browser:       ${browserProvider}`,
     `  auth mode:     ${preauthenticated ? `preauthenticated (${adapter.capabilities.auth})` : "credentials-in-prompt"}`,
     `  plan source:   ${plan.planSource}`,
-    `  planned checks:${String(plan.plannedChecks.length).padStart(4)}`,
-    `  turn budget:   ${plan.maxTurns ?? "n/a (adapter ignores max turns)"}`,
+    `  planned checks:${String(plan.plannedChecks.length).padStart(4)}, one AI session each`,
+    `  turn budget:   ${plan.sessions[0].maxTurns ?? "n/a (adapter ignores max turns)"}`,
     `  judge plan:    ${paths.specJudgePlanMd}`,
   ].join("\n");
 }
 
 function dryRunJudge(run) {
   const plan = prepareJudgePlan(judgePlanInputs(run, parseStateOverride(run.argv)));
-  writeAgentQueryArtifact(run.paths, plan.query, plan.secrets);
+  clearSessionFiles(run.paths);
+  for (const [index, { query }] of plan.sessions.entries()) {
+    writeAgentQueryArtifact(sessionFiles(run.paths, sessionSuffix(plan, index)), query, plan.secrets);
+  }
   // oracle:side-effect O3
   console.log(formatDryRunSummary(run, plan));
   return EXIT_OK;
@@ -808,38 +891,18 @@ async function judgeInSession(run) {
         "Using the pre-authenticated browser session (session validity is not verified before the run)."
       );
     }
-    result = await executeWithRetries(
-      () => executeJudge({
-        page,
-        paths,
-        plan,
-        adapter,
-        config,
-        preauthenticated,
-        allowedOrigins: run.allowedOrigins,
-        attachUrl: run.attachUrl,
-        runId,
-        remoteSession,
-      }),
-      {
-        onRetry: entry => {
-          appendRunEvent(paths.runsLedger, {
-            runId,
-            kind: "judge-retry",
-            ...entry,
-          }, { io: ledgerIo });
-          // oracle:side-effect the retry log the loop printed at 9b2031c, moved out of the core retry loop
-          console.warn(
-            `Judge attempt ${entry.attempt} failed (${entry.reason}): ${entry.error}\nRetrying.`
-          );
-        },
-      }
-    );
+    const sessions = await runJudgeSessions(run, plan, remoteSession);
+    result = {
+      sessions,
+      runnerEvidence: mergeRunnerEvidence(sessions.map(session => session.runnerEvidence)),
+      violations: sessions.flatMap(session => session.violations),
+    };
     return { plan, result, accountState };
   } finally {
     if (remoteSession) {
       const evidence = await remoteSession.close();
       if (result) {
+        result.sessions = shareRunnerEvidence(result.sessions, evidence);
         result.runnerEvidence = evidence;
         result.violations.push(...(evidence.violations ?? []));
       }

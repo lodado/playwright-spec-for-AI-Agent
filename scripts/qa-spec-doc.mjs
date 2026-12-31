@@ -19,6 +19,7 @@ import { hashJson, hashText } from "./spec-hash.mjs";
 const META_LINE = /^<!-- qa-spec (\{.*\}) -->\s*$/;
 const POLICY_LINE = /^Policy: (.+?) · Source: .+$/;
 const SECTIONS = ["given", "when", "then", "never"];
+const MUTATIONS_ZERO = /mutations\s*:\s*0/i;
 
 export const ON_CONFLICT_VALUES = ["rewrite", "keep"];
 
@@ -171,6 +172,9 @@ function contentProblems(test, block) {
     if (sections[name]) continue;
     problems.push(`"${test.title}": the ${name[0].toUpperCase()}${name.slice(1)} line is missing or empty.`);
   }
+  if (test.policy === "readonly" && !MUTATIONS_ZERO.test(block.body)) {
+    problems.push(`"${test.title}": it is @qa-live-policy: readonly but no longer states \`mutations: 0\`.`);
+  }
   if (/^skip(?:ped)?[.!]?$/i.test(sections.then)) {
     problems.push(`"${test.title}": its Then is "skip", but the test runs on live.`);
   }
@@ -227,6 +231,14 @@ export function planSpecDocUpdate({ entries, orphans }, { onConflict = null, for
   for (const { test, block, state } of entries) {
     if (state === "current" && !force && !(block.meta.placeholder && !block.edited)) continue;
     if (!block?.edited || onConflict === "rewrite") update.write.push(test);
+    else if (block.policy !== test.policy) {
+      // Sentences written for another policy may plan a step this one forbids,
+      // so `keep` waits until the person has moved the block to the new policy.
+      update.conflicts.push({
+        title: test.title,
+        reason: `its policy changed from ${JSON.stringify(block.policy)} to ${JSON.stringify(test.policy)}; adapt the sentences and the block's Policy line before keeping it`,
+      });
+    }
     else if (onConflict === "keep") update.keep.push(test);
     else update.conflicts.push({ title: test.title, reason: state === "current" ? "--force would replace it" : "its test changed" });
   }
@@ -364,4 +376,9 @@ export function renderRunCopy(markdown, checkIds = null) {
     .filter(segment => checkIds === null || checkIds.includes(segment.meta.checkId))
     .map(({ heading, policy, body }) => `### ${heading}\nPolicy: ${policy}\n\n${body}\n`)
     .join("\n");
+}
+
+/** Changes when a sentence or policy the judge reads changes, and only then. */
+export function hashSpecDoc(markdown) {
+  return hashText(renderRunCopy(markdown));
 }

@@ -26,14 +26,14 @@
  *   --target-path=       optional when targetPaths / pages.*.targetPath is set
  *   --with-slack         post Slack on fail/manual_review
  *   --review-on=         always | fail (default) | never
- *   --force-abstract     re-run abstract-ai even when the spec is unchanged
+ *   --force-abstract     update the page's spec document before judging
  *   --force-judge        judge even when staging is on an already-passed build
  *   --with-issues        file/close a GitHub issue per page that needs action
- *   --skip-abstract-ai   skip abstract-ai (use the rule-abstracted spec only)
+ *   --skip-abstract-ai   never write a spec document, even when the page has none
  *   --skip-review        alias of --review-on=never
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -42,7 +42,8 @@ import {
   listConfiguredPages,
   resolveJudgeTarget,
 } from "./hermes-qa-project-config.mjs";
-import { artifactPaths, ensureProjectConfig } from "./page-qa-paths.mjs";
+import { artifactPaths, ensureProjectConfig, resolveSpecDocPath } from "./page-qa-paths.mjs";
+import { hashSpecDoc } from "./qa-spec-doc.mjs";
 import { readArtifact } from "./artifact-schema.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 import { appendRunEvent, findLast } from "./qa-run-ledger.mjs";
@@ -92,9 +93,9 @@ Options:
   --with-slack         Post to Slack on fail/manual_review
   --with-issues        File/close a GitHub issue per page that needs action
   --review-on=<mode>   always | fail (default) | never
-  --force-abstract     Re-run abstract-ai even when the spec hash is unchanged
+  --force-abstract     Update the page's spec document before judging
   --force-judge        Judge even when staging reports an already-passed build
-  --skip-abstract-ai   Reuse the existing live plan
+  --skip-abstract-ai   Never write a spec document, even when the page has none
   --skip-review        Alias of --review-on=never
   --config=<path>      Project config file
   --project-root=<dir> Project root directory
@@ -253,14 +254,10 @@ function readSpecHash(paths) {
   return spec ? hashSpecDefinition(spec) : null;
 }
 
-/**
- * `abstract-ai` stamps the spec hash it consumed onto the live plan, so an
- * unchanged spec means last night's plan is still exactly what this run would
- * regenerate.
- */
-function liveSpecSourceHash(paths) {
-  const live = readJsonArtifact(paths.specLiveJson);
-  return typeof live?.sourceHash === "string" ? live.sourceHash : null;
+/** What the page's spec document says now, or null when the page has none. */
+function readSpecDocHash(page) {
+  const path = resolveSpecDocPath(page);
+  return existsSync(path) ? hashSpecDoc(readFileSync(path, "utf8")) : null;
 }
 
 /** First recognisable build identifier in a version endpoint's response. */
@@ -334,7 +331,9 @@ async function deployGate(page, paths, specHash, ctx) {
     specHash &&
       buildId === judgedBuildId &&
       judgment?.status === "pass" &&
-      judgedSpecHash === specHash
+      judgedSpecHash === specHash &&
+      // A corrected sentence asks a new question of the same build.
+      judgment.specDocHash === readSpecDocHash(page)
   );
 
   const skip = unchanged && !ctx.options.forceJudge;
@@ -376,18 +375,21 @@ async function runPage(page, ctx) {
 
   if (ctx.options.skipAbstract) {
     skipStage(ctx, page, "abstract-ai", "--skip-abstract-ai");
-  } else if (
-    !ctx.options.forceAbstract &&
-    specHash &&
-    liveSpecSourceHash(paths) === specHash
-  ) {
+  } else if (!ctx.options.forceAbstract && existsSync(resolveSpecDocPath(page))) {
+    // An unattended run never rewrites what a person reviewed. When the tests
+    // moved on, `judge` stops and names them.
     skipStage(
       ctx,
       page,
       "abstract-ai",
-      `live plan reused: spec unchanged since ${specHash.slice(0, 21)}… (--force-abstract to regenerate)`
+      "judging against the page's spec document (--force-abstract to update it first)"
     );
   } else {
+    if (!existsSync(resolveSpecDocPath(page))) {
+      console.warn(
+        `[nightly] ${page} has no spec document; writing one now. Nobody has reviewed it: read and commit ${resolveSpecDocPath(page)}.`
+      );
+    }
     codes.push(runStage(ctx, page, "abstract-ai", pageArgs));
   }
 

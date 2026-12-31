@@ -9,7 +9,7 @@
  */
 import { AgentOutputError } from "./errors.mjs";
 import { hashText } from "./spec-hash.mjs";
-import { hasConcreteEvidence } from "./judge-verdict.mjs";
+import { hasConcreteEvidence, listRunnerFiles } from "./judge-verdict.mjs";
 import { evidenceIo } from "./node-io.mjs";
 
 /**
@@ -113,16 +113,7 @@ function findCheckIdIssues(judgment) {
 
 /** Runner-captured files, read defensively: an older judgment has none. */
 export function listRunnerEvidenceFiles(runnerEvidence) {
-  if (!runnerEvidence || typeof runnerEvidence !== "object") return [];
-  return [
-    runnerEvidence.tracePath,
-    runnerEvidence.harPath,
-    runnerEvidence.videoPath,
-    ...toStringArray(runnerEvidence.screenshots),
-    ...toStringArray(runnerEvidence.ariaSnapshots),
-  ]
-    .filter(Boolean)
-    .map(String);
+  return listRunnerFiles(runnerEvidence).map(({ path }) => path);
 }
 
 /** Injection-shaped accessible names the runner flagged during the run. */

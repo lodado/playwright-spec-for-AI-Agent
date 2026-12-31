@@ -26,6 +26,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactSensitiveText } from "./agent-output.mjs";
 import { runMain, UsageError } from "./errors.mjs";
+import { listRunnerFiles } from "./judge-verdict.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
@@ -103,7 +104,8 @@ export function parseLivePlanBlocks(markdown) {
       blocks.set(line.trim().replace(/^###\s+/, ""), current);
       continue;
     }
-    if (line.startsWith("#")) {
+    // A judge plan fences its blocks with `<<<QA-PLAN-DATA…>>>` lines.
+    if (line.startsWith("#") || line.startsWith("<<<")) {
       current = null;
       continue;
     }
@@ -162,22 +164,6 @@ function collectChecks(judgment, manifest) {
   }));
 }
 
-/** Runner-captured files, which the agent may open — unlike anything it is told. */
-function collectRunnerEvidence(judgment) {
-  const runner = judgment?.runnerEvidence;
-  if (!runner || typeof runner !== "object") return [];
-  const files = [];
-  for (const key of ["tracePath", "harPath", "videoPath"]) {
-    if (runner[key]) files.push({ kind: key, path: String(runner[key]) });
-  }
-  for (const key of ["screenshots", "ariaSnapshots"]) {
-    for (const item of Array.isArray(runner[key]) ? runner[key] : []) {
-      files.push({ kind: key, path: String(item) });
-    }
-  }
-  return files;
-}
-
 /**
  * @param {string} page
  * @returns {object} report — every field is present even when a stage never ran
@@ -188,7 +174,10 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
   const manifest = readJson(paths.evidenceManifestJson);
   const review = readJson(paths.hermesReviewJson);
   const spec = readJson(paths.specJson);
-  const livePlan = parseLivePlanBlocks(readText(paths.specLiveMd));
+  // The plan the judge was given; the page's copy of the document only stands in
+  // for a judgment whose plan is gone.
+  const planPath = existsSync(paths.specJudgePlanMd) ? paths.specJudgePlanMd : paths.specLiveMd;
+  const livePlan = parseLivePlanBlocks(readText(planPath));
   const specTests = indexSpecTests(spec);
 
   const flakiness = flakinessReport(readHistory(paths.verdictHistoryJson));
@@ -295,14 +284,15 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
       runs: flakiness.summary.runs,
       flips: flakiness.summary.verdictFlips,
     },
-    runnerEvidence: collectRunnerEvidence(judgment).map(file => ({
+    // Runner-captured files, which the agent may open — unlike anything it is told.
+    runnerEvidence: listRunnerFiles(judgment?.runnerEvidence).map(file => ({
       ...file,
       exists: existsSync(file.path),
     })),
     artifacts: {
       outputDir: paths.outputDir,
       judgment: paths.hermesJudgmentJson,
-      livePlan: paths.specLiveMd,
+      livePlan: planPath,
       judgePlan: paths.specJudgePlanMd,
       review: paths.hermesReviewJson,
       evidenceDir: paths.evidenceDir,
