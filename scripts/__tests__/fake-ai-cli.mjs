@@ -17,10 +17,15 @@ const ENDINGS = {
   crash: `process.stderr.write("boom"); process.exit(7);`,
   hang: `setInterval(() => {}, 1000);`,
   "hang and ignore SIGTERM": `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`,
+  "take a checkpoint": `
+    import(${JSON.stringify(new URL("../qa-checkpoint.mjs", import.meta.url).href)})
+      .then(tool => tool.requestCheckpoint({ checkId: "chk_1", url: "http://page/" }))
+      .then(taken => print(JSON.stringify({ status: "pass", summary: taken.evidenceRefs.join() })));`,
 };
 
-function cliSource({ name, dir, ending }) {
+function cliSource({ name, dir, ending, sandboxStatus }) {
   return `#!${process.execPath}
+if (process.argv[2] === "sandbox") process.exit(${sandboxStatus});
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const print = text => process.stdout.write(${name === "claude" ? `JSON.stringify({ type: "result", result: text })` : "text"});
 let stdin = "";
@@ -46,7 +51,7 @@ const record = JSON.stringify({
   policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
 });
 writeFileSync(${JSON.stringify(join(dir, "agent-browser.json"))}, record);
-if (!${attaches}) { process.stderr.write("cannot reach the browser"); process.exit(1); }
+if (!${attaches}) { process.stderr.write("cannot reach " + process.env.AGENT_BROWSER_CDP); process.exit(1); }
 const daemon = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
 daemon.unref();
 appendFileSync(${JSON.stringify(join(dir, "pids"))}, daemon.pid + "\\n");
@@ -66,18 +71,20 @@ function isAlive(pid) {
 /**
  * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null }} [endings]
  *   how each program ends; null leaves it uninstalled
+ * @param {number} [sandboxStatus] how `codex sandbox` exits; 10 says that the sandbox holds
  */
-export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "fake-cli-")));
+export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}, sandboxStatus = 10) {
+  // Short names: a socket's whole path has to fit into about 100 bytes.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cli-")));
   const bin = join(dir, "bin");
-  const temp = join(dir, "tmp");
+  const temp = join(dir, "t");
   mkdirSync(bin);
   mkdirSync(temp);
   // Only node itself: the folder it lives in may also hold the real programs.
   symlinkSync(process.execPath, join(bin, "node"));
   const install = (name, source) => writeFileSync(join(bin, name), source, { mode: 0o755 });
   for (const [name, ending] of Object.entries({ claude, codex })) {
-    if (ending) install(name, cliSource({ name, dir, ending }));
+    if (ending) install(name, cliSource({ name, dir, ending, sandboxStatus }));
   }
   if (agentBrowser) install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches" }));
 

@@ -1,7 +1,45 @@
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { refusalOf } from "../qa-browser.mjs";
 
+let folder: string | undefined;
+afterEach(() => {
+  if (folder) rmSync(folder, { recursive: true, force: true });
+  folder = undefined;
+});
+
 describe("qa-browser as an agent's way to use the open page", () => {
+  it("to be the program the runner named, with node on its PATH, whatever PATH the agent's shell has", () => {
+    folder = mkdtempSync(join(tmpdir(), "qa-browser-"));
+    const program = join(folder, "agent-browser");
+    writeFileSync(program, `#!/usr/bin/env node\nconsole.log("ran", process.argv.slice(2).join(" "));\n`, { mode: 0o755 });
+
+    const { stdout, status } = spawnSync(process.execPath, [resolve("scripts/qa-browser.mjs"), "snapshot", "-i"], {
+      encoding: "utf8", env: { PATH: "/nowhere", QA_AGENT_BROWSER: program },
+    });
+
+    expect({ stdout, status }).toEqual({ stdout: "ran snapshot -i\n", status: 0 });
+  });
+
+  it("to be the runner's settings only, because a proxy or a setting from the agent's shell asks for a new browser", () => {
+    folder = mkdtempSync(join(tmpdir(), "qa-browser-"));
+    const program = join(folder, "agent-browser");
+    writeFileSync(program, `#!/usr/bin/env node\nconsole.log(JSON.stringify(process.env));\n`, { mode: 0o755 });
+    const runners = { HOME: "/home/qa", AGENT_BROWSER_SOCKET_DIR: "/s", AGENT_BROWSER_SESSION: "qa", AGENT_BROWSER_ACTION_POLICY: "/p", AGENT_BROWSER_CONFIG: "/c", AGENT_BROWSER_IDLE_TIMEOUT_MS: "5" };
+
+    const { stdout } = spawnSync(process.execPath, [resolve("scripts/qa-browser.mjs"), "snapshot"], {
+      encoding: "utf8",
+      env: { ...runners, QA_AGENT_BROWSER: program, HTTPS_PROXY: "http://p", all_proxy: "http://p", AGENT_BROWSER_PROXY: "http://p", AGENT_BROWSER_HEADED: "1" },
+    });
+
+    const seen = JSON.parse(stdout);
+    expect(seen).toMatchObject(runners);
+    expect(Object.keys(seen).filter(name => /proxy|HEADED/i.test(name))).toEqual([]);
+  });
+
   it.each([
     "open https://staging.test/dashboard",
     "snapshot -i",

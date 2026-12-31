@@ -35,7 +35,7 @@ vi.mock("../qa-session-seed.mjs", () => ({
   seedAsideSession: vi.fn(),
 }));
 
-import { createAdapterLogin, runAgentInBrowser } from "../judge-agent-session.mjs";
+import { createAdapterLogin, runAgentInBrowser, untilStopped } from "../judge-agent-session.mjs";
 
 const ORIGIN = "https://staging.test";
 /** A CLI that reaches the runner's checkpoint tools, such as Hermes or Claude. */
@@ -129,8 +129,20 @@ describe("runAgentInBrowser as the browser a session gets", () => {
   it("to be the operator's own browser when the run attaches to one", async () => {
     await runAgentInBrowser(runFor(TOOL_CLI, { attachUrl: "http://127.0.0.1:9333" }), request());
 
-    expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({ cdpUrl: "http://127.0.0.1:9333" }));
+    // It records no HAR, so a write that is not stopped here is never seen.
+    expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({
+      cdpUrl: "http://127.0.0.1:9333", allowedOrigins: [ORIGIN], blockMutations: true,
+    }));
     expect(mocks.launch).not.toHaveBeenCalled();
+  });
+
+  it("to be named to the agent, so that an address from the operator's shell is never taken for it", async () => {
+    const inProcess = { ...TOOL_CLI, blocksEventLoop: false };
+
+    await runAgentInBrowser(runFor(inProcess), request());
+    await runAgentInBrowser(runFor(inProcess, { preauthenticated: false }), request());
+
+    expect(mocks.runInProcess.mock.calls.map(([, , options]) => options.cdpUrl)).toEqual(["http://127.0.0.1:9222", undefined]);
   });
 
   it.each([
@@ -207,6 +219,26 @@ describe("runAgentInBrowser as a session in a browser the run rents", () => {
     expect(mocks.runInChild.mock.calls[0][3].secrets).toEqual(["pw", "cloud-key"]);
     expect(remoteSession.close).not.toHaveBeenCalled();
     expect(outcome.runnerEvidence).toBeNull();
+  });
+
+  it("to be the captures and uploads of this attempt, apart from those of an earlier one", async () => {
+    const own = { checkpoints: [{ checkId: "chk_a", evidenceRefs: ["/e/2.yaml"] }], uploads: [] };
+    mocks.startTools.mockResolvedValue({ url: "http://127.0.0.1:1/", token: "t", close: mocks.closeTools, ownEvidence: own });
+
+    const outcome = await runAgentInBrowser(runFor(TOOL_CLI), request({ remoteSession: { ...browser(), secrets: [] } }));
+
+    expect(outcome.ownEvidence).toBe(own);
+  });
+});
+
+describe("untilStopped as a run that somebody stops", () => {
+  it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]])("to be stopped by a %s that arrives while the last browser closes", async (name, exitCode) => {
+    const run = untilStopped({ capabilities: { ...TOOL_CLI, blocksEventLoop: false } }, async () => {
+      process.emit(name as NodeJS.Signals, name as NodeJS.Signals);
+      return "a verdict";
+    });
+
+    await expect(run).rejects.toMatchObject({ exitCode });
   });
 });
 

@@ -9,10 +9,21 @@
  * nor reading pid files is enough to leave nothing behind.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { redactSensitiveText } from "./agent-output.mjs";
 import { EnvironmentError } from "./errors.mjs";
+
+/** What macOS allows; Linux allows four bytes more. */
+const MAX_SOCKET_PATH = 103;
+
+/** The full path of an installed program, or null. */
+export function onPath(command) {
+  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  return dirs.map(dir => join(dir, command)).find(existsSync) ?? null;
+}
 
 /**
  * What an agent may do with the page. Reading a page and using its controls is
@@ -64,8 +75,22 @@ function waitUntilGone(pids, limitMs) {
   while (pids.some(isAlive) && Date.now() < deadline) Atomics.wait(idle, 0, 0, 20);
 }
 
+function environmentOf(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  } catch {
+    return []; // Another user's process, or one that just ended.
+  }
+}
+
 /** Processes started with `marker` in their environment, wherever they moved to since. */
 function processesCarrying(marker) {
+  // Linux: slim images have no `ps`, or one that cannot show an environment.
+  if (existsSync("/proc/self/environ")) {
+    return readdirSync("/proc")
+      .filter(name => /^\d+$/.test(name) && Number(name) !== process.pid && environmentOf(name).includes(marker))
+      .map(Number);
+  }
   const { stdout } = spawnSync("ps", ["eww", "-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 1 << 28 });
   return (stdout ?? "")
     .split("\n")
@@ -81,13 +106,21 @@ function processesCarrying(marker) {
  */
 export function openAgentWorkspace({ idleTimeoutMs }) {
   // Sandboxes compare real paths, and the temp folder is a symlink on macOS.
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "qa-agent-")));
+  const temp = realpathSync(tmpdir());
+  if (join(temp, "qa-agent-XXXXXX/ab/tools.sock").length > MAX_SOCKET_PATH) {
+    throw new EnvironmentError(`The temp folder's path is too long for a socket: ${temp}`, {
+      hint: "Set TMPDIR to a folder with a shorter path.",
+    });
+  }
+  const root = mkdtempSync(join(temp, "qa-agent-"));
   const cwd = join(root, "work");
   const socketDir = join(root, "ab");
   // Outside `cwd`, which a sandboxed CLI may write to.
   const policyPath = join(root, "policy.json");
   const configPath = join(root, "agent-browser.json");
   const allowActions = allow => writeFileSync(policyPath, JSON.stringify({ default: "deny", allow }));
+  const program = onPath("agent-browser");
+  let toolsRelay = null;
   let closed = false;
 
   mkdirSync(cwd);
@@ -102,6 +135,7 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
     // The operator's own agent-browser settings must not steer a judge run.
     AGENT_BROWSER_CONFIG: configPath,
     AGENT_BROWSER_IDLE_TIMEOUT_MS: String(Math.ceil(idleTimeoutMs)),
+    ...(program ? { QA_AGENT_BROWSER: program } : {}),
   };
 
   return {
@@ -127,16 +161,34 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
         throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT });
       }
       if (error || status !== 0) {
-        throw new EnvironmentError(
-          `agent-browser could not attach to the runner's browser: ${error?.message ?? (stderr || stdout).trim()}`
-        );
+        const reason = redactSensitiveText(error?.message ?? (stderr || stdout).trim(), [cdpUrl]);
+        throw new EnvironmentError(`agent-browser could not attach to the runner's browser: ${reason}`);
       }
+    },
+
+    /**
+     * Makes the runner's local server at `url` reachable through a file next to
+     * the browser's socket, so a sandbox can stay closed to every network
+     * address. Resolves to the file.
+     */
+    async serveThroughFile(url) {
+      const { hostname, port } = new URL(url);
+      const file = join(socketDir, "tools.sock");
+      toolsRelay = createServer(client => {
+        const server = connect({ host: hostname, port: Number(port) });
+        const drop = () => { client.destroy(); server.destroy(); };
+        for (const socket of [client, server]) socket.on("error", drop).on("close", drop);
+        client.pipe(server).pipe(client);
+      });
+      await new Promise((listening, failed) => toolsRelay.once("error", failed).listen(file, listening));
+      return file;
     },
 
     /** Stops every process of the run and deletes its files. Safe to call twice, and synchronous for exit handlers. */
     close() {
       if (closed) return;
       closed = true;
+      toolsRelay?.close();
       const pids = processesCarrying(`AGENT_BROWSER_SOCKET_DIR=${socketDir}`);
       signalAll(pids, "SIGTERM");
       waitUntilGone(pids, STOP_GRACE_MS);

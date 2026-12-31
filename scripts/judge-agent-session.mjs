@@ -62,8 +62,9 @@ async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations })
   if (adapter.capabilities.auth !== "cdp-attach") return null;
   if (attachUrl) {
     // The operator's own browser, already signed in — the only path an
-    // identity provider that blocks automated browsers leaves open.
-    return connectExistingBrowser({ cdpUrl: attachUrl, evidenceDir: paths.evidenceDir, label });
+    // identity provider that blocks automated browsers leaves open. It records
+    // no HAR, so these guards are the only thing that sees a forbidden request.
+    return connectExistingBrowser({ cdpUrl: attachUrl, evidenceDir: paths.evidenceDir, label, allowedOrigins, blockMutations });
   }
   const isPublic = !isAuthRequired(config);
   if (!preauthenticated && !isPublic) return null;
@@ -92,7 +93,10 @@ export async function untilStopped(adapter, work) {
   const onSignal = name => stop.abort(interruptedBy(name, "judge"));
   for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.on(name, onSignal);
   try {
-    return await work(stop.signal);
+    const result = await work(stop.signal);
+    // The signal may have come while the last browser closed.
+    stop.signal.throwIfAborted();
+    return result;
   } finally {
     for (const name of Object.keys(SIGNAL_EXIT_CODES)) process.removeListener(name, onSignal);
   }
@@ -151,7 +155,8 @@ export function createAdapterLogin(run) {
  *   fails: a write that reached staging counts even if no answer came back.
  *   `plannedChecks` are the checks the agent may file checkpoints for; null serves it
  *   no checkpoint tools
- * @returns {Promise<{ raw: any, runnerEvidence: any }>}
+ * @returns {Promise<{ raw: any, runnerEvidence: any, ownEvidence: any }>} `ownEvidence` is what this
+ *   attempt captured and uploaded, which a rented browser's record does not tell apart
  */
 export async function runAgentInBrowser(run, request) {
   run.stop?.throwIfAborted();
@@ -197,6 +202,7 @@ async function runSession(run, { query, maxTurns, label, readOnly, options, viol
     const agentOptions = {
       ...options,
       secrets: [...options.secrets, ...(remoteSession?.secrets ?? [])],
+      ...(session && !runsInChild ? { cdpUrl: session.cdpUrl } : {}),
       ...(browserTools ? { browserTools: { url: browserTools.url, token: browserTools.token } } : {}),
       // Without those tools an adapter in this process files captures itself; a
       // function cannot cross into a child process.
@@ -222,5 +228,5 @@ async function runSession(run, { query, maxTurns, label, readOnly, options, viol
       }
     }
   }
-  return { raw, runnerEvidence };
+  return { raw, runnerEvidence, ownEvidence: browserTools?.ownEvidence ?? null };
 }

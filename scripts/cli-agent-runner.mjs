@@ -37,6 +37,11 @@ function pickEnv(names) {
   return Object.fromEntries(names.filter(name => process.env[name]).map(name => [name, process.env[name]]));
 }
 
+/** All an agent gets to see of this process's environment, apart from its credentials. */
+export function agentEnv(cli, workspace) {
+  return { ...pickEnv([...BASE_ENV, ...(cli.env ?? [])]), ...workspace.env };
+}
+
 const BROWSER_NOTE = [
   "BROWSER ACCESS: the browser is already open, and already signed in when the page needs a login. Work in it ONLY with this shell command:",
   `"${process.execPath}" "${BROWSER_SCRIPT}" <command> [arguments]`,
@@ -53,7 +58,7 @@ const BROWSER_NOTE = [
  * process gets a group of its own, so stopping it stops its children as well.
  * Aborting `signal` kills the group at once and rejects with the abort reason.
  */
-function runProcess(command, args, { cwd, env, input = "", timeoutMs, signal }) {
+export function runProcess(command, args, { cwd, env, input = "", timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason);
@@ -122,7 +127,7 @@ function runProcess(command, args, { cwd, env, input = "", timeoutMs, signal }) 
  * Gives `work` a workspace that is gone afterwards, however the run ends: an
  * answer, an error, a timeout, Ctrl+C, or this process exiting underneath it.
  */
-async function inWorkspace({ label, idleTimeoutMs }, work) {
+export async function inWorkspace({ label, idleTimeoutMs }, work) {
   const workspace = openAgentWorkspace({ idleTimeoutMs });
   const interruption = new AbortController();
   const onSignal = name => {
@@ -144,8 +149,8 @@ async function inWorkspace({ label, idleTimeoutMs }, work) {
   }
 }
 
-function requireRunnerBrowser(label) {
-  const cdpUrl = process.env.BROWSER_CDP_URL?.trim();
+/** Not read from BROWSER_CDP_URL: an address exported in the operator's shell is a browser without guards. */
+function requireRunnerBrowser(cdpUrl, label) {
   if (cdpUrl) return cdpUrl;
   throw new EnvironmentError(`The ${label} adapter works only in the runner's browser, and this run has none.`, {
     hint: "Drop --credentials-in-prompt, and sign in once with the `login` command when the page needs a login.",
@@ -160,18 +165,19 @@ function requireRunnerBrowser(label) {
 export async function runCliAgent(
   cli,
   query,
-  { paths = null, secrets = [], requiredKeys = ["status"], requiredKeyGroups = null, browserTools = null, mode = "text-only" } = {}
+  { paths = null, secrets = [], requiredKeys = ["status"], requiredKeyGroups = null, browserTools = null, cdpUrl: runnerBrowser = null, mode = "text-only" } = {}
 ) {
   const label = cli.command;
   const browse = mode === "browse";
-  const cdpUrl = browse ? requireRunnerBrowser(label) : null;
+  const cdpUrl = browse ? requireRunnerBrowser(runnerBrowser, label) : null;
   const timeoutMs = resolveTimeoutMs("QA_AGENT_TIMEOUT_MS");
   const credentials = pickEnv(cli.secretEnv);
   const redacted = [...secrets, ...Object.values(credentials), ...(browserTools ? [browserTools.token] : []), ...(cdpUrl ? [cdpUrl] : [])];
 
   return inWorkspace({ label, idleTimeoutMs: timeoutMs }, async (workspace, signal) => {
-    const baseEnv = { ...pickEnv([...BASE_ENV, ...(cli.env ?? [])]), ...workspace.env };
-    const stage = withBrowserTools(query, { ...baseEnv, ...credentials }, browserTools);
+    const baseEnv = agentEnv(cli, workspace);
+    const served = browserTools ? { ...browserTools, socket: await workspace.serveThroughFile(browserTools.url) } : null;
+    const stage = withBrowserTools(query, { ...baseEnv, ...credentials }, served);
     const input = browse ? BROWSER_NOTE + stage.query : stage.query;
     writeAgentQueryArtifact(paths, input, redacted);
 

@@ -19,7 +19,7 @@ import { EXIT_ENVIRONMENT, runMain } from "./errors.mjs";
 import { AGENT_BROWSER_HINT } from "./agent-workspace.mjs";
 import { describeAdapter, resolveAdapterName, prepareAdapter } from "./ai-agent-adapter.mjs";
 import { claudeCli, resolveClaudeModel } from "./claude-runner.mjs";
-import { codexCli, probeCodexSandbox, resolveCodexModel } from "./codex-runner.mjs";
+import { CODEX_SANDBOX_PROBLEMS, codexCli, probeCodexSandbox, resolveCodexModel } from "./codex-runner.mjs";
 import { buildUploadFixturesPayload } from "./qa-spec-artifacts.mjs";
 import { inspectUploadFixtures, assertUploadAdapter, preflightUploads } from "./qa-upload-preflight.mjs";
 import { resolveStagehandDependency, resolveStagehandModel, resolveStagehandRequest } from "./stagehand-runner.mjs";
@@ -173,18 +173,16 @@ function loginCheck(cli) {
     : check("adapter login", "fail", `${cli.command} is not signed in`, cli.installHint);
 }
 
-function codexSandboxCheck() {
-  const [status, detail, hint] = {
-    ok: ["pass", "agent-browser runs in it, and it cannot read the home folder"],
-    "tools blocked": ["fail", "node or agent-browser cannot start in it, so codex cannot use the browser", "Install both in a folder of their own (nvm, Homebrew, npm -g), or use QA_AI_ADAPTER=claude."],
-    "home readable": ["warn", "commands codex runs can read your home folder", "Update Codex: this limit needs permission profiles. Or use QA_AI_ADAPTER=claude."],
-    unknown: ["warn", "could not be checked", "Update Codex: the check needs `codex sandbox`."],
-  }[probeCodexSandbox()];
-  return check("codex sandbox", status, detail, hint);
+async function codexSandboxCheck() {
+  // A judge run makes the same check and refuses the same problems.
+  const problem = CODEX_SANDBOX_PROBLEMS[await probeCodexSandbox()];
+  return problem
+    ? check("codex sandbox", "fail", problem.message, problem.hint)
+    : check("codex sandbox", "pass", "the browser command runs in it, and it reaches neither the home folder nor the network");
 }
 
 /** The claude and codex adapters: the CLI, its login, and the tool it browses with. */
-function cliAgentChecks(cli) {
+async function cliAgentChecks(cli) {
   const installed = [
     installedCheck("adapter binary", cli.command, cli.installHint),
     installedCheck("agent-browser", "agent-browser", AGENT_BROWSER_HINT),
@@ -193,11 +191,11 @@ function cliAgentChecks(cli) {
   return [
     ...installed,
     ...(agent ? [loginCheck(cli)] : []),
-    ...(agent && browser && cli === codexCli ? [codexSandboxCheck()] : []),
+    ...(agent && browser && cli === codexCli ? [await codexSandboxCheck()] : []),
   ];
 }
 
-function adapterChecks() {
+async function adapterChecks() {
   let adapter;
   try {
     adapter = describeAdapter();
@@ -235,8 +233,8 @@ function adapterChecks() {
     );
   }
 
-  if (adapter.name === "claude") checks.push(...cliAgentChecks(claudeCli));
-  if (adapter.name === "codex") checks.push(...cliAgentChecks(codexCli));
+  if (adapter.name === "claude") checks.push(...await cliAgentChecks(claudeCli));
+  if (adapter.name === "codex") checks.push(...await cliAgentChecks(codexCli));
 
   if (adapter.name === "exec") {
     const command = process.env.QA_AGENT_CMD?.trim();
@@ -784,7 +782,7 @@ export async function collectDoctorReport(argv = []) {
     checks.push(await uploadCheck(page, argv, browserbase));
   }
 
-  checks.push(...adapterChecks(),
+  checks.push(...await adapterChecks(),
     ...(browserbase ? await browserbaseChecks(pages, argv, options.checkNetwork) : credentialChecks(pages)),
     await peerChecks(browserbase), slackCheck());
 

@@ -1,25 +1,28 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeAdapter, runAgentAsync } from "../ai-agent-adapter.mjs";
-import { installRoot } from "../codex-runner.mjs";
+import { closedInside, installRoot } from "../codex-runner.mjs";
 import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
 import { installFakeClis } from "./fake-ai-cli.mjs";
 
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CDP = "http://127.0.0.1:9222";
-const BROWSE = { mode: "browse", browserTools: { url: "http://127.0.0.1:1/", token: "tool-token" } };
+const BROWSE = { mode: "browse", cdpUrl: CDP, browserTools: { url: "http://127.0.0.1:1/", token: "tool-token" } };
 const CLIS = ["claude", "codex"] as const;
 
 let fake: ReturnType<typeof installFakeClis>;
 const installed: Array<typeof fake> = [];
 
 /** Puts the fake programs on PATH and selects the adapter. */
-function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}) {
-  fake = installFakeClis(endings);
+function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}, sandboxStatus?: number) {
+  fake = installFakeClis(endings, sandboxStatus);
   installed.push(fake);
   for (const [name, value] of Object.entries(fake.env)) vi.stubEnv(name, value);
   vi.stubEnv("QA_AI_ADAPTER", adapter);
@@ -32,7 +35,7 @@ const settings = (args: string[]) =>
   Object.fromEntries(args.flatMap((arg, i) => (args[i - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]] : [])));
 
 beforeEach(() => {
-  vi.stubEnv("BROWSER_CDP_URL", CDP);
+  vi.stubEnv("BROWSER_CDP_URL", "http://operators-own-browser:9222");
   vi.stubEnv("ANTHROPIC_API_KEY", "anthropic-key-value");
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "aws-secret-value");
   vi.stubEnv("QA_CLAUDE_MODEL", "");
@@ -72,6 +75,32 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     expect(env.QA_BROWSER_TOOLS_TOKEN).toBe("tool-token");
     expect(env.ANTHROPIC_API_KEY).toBe(cli === "claude" ? "anthropic-key-value" : undefined);
     expect(cwd.startsWith(fake.env.TMPDIR)).toBe(true);
+  });
+
+  it("to be told where agent-browser is, because a sandboxed login shell may not find it", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    expect(fake.call(cli).env.QA_AGENT_BROWSER).toBe(join(fake.env.PATH.split(":")[0], "agent-browser"));
+  });
+
+  it("to be served by the runner's checkpoint server through a file", async () => {
+    use(cli, { [cli]: "take a checkpoint" });
+    const asked: string[] = [];
+    const server = createServer((request, response) => {
+      asked.push(`${request.headers.host} ${request.headers.authorization}`);
+      response.end(JSON.stringify({ evidenceRefs: ["shot.png"] }));
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+
+    const { summary } = await runAgentAsync("q", null, { ...BROWSE, browserTools: { url: `http://127.0.0.1:${port}/`, token: "tool-token" } });
+    server.close();
+
+    expect(summary).toBe("shot.png");
+    expect(asked).toEqual([`127.0.0.1:${port} Bearer tool-token`]);
+    expect(fake.leftovers().folders).toEqual([]);
   });
 
   it("to be no browser at all in a text stage, even when one is open", async () => {
@@ -194,6 +223,36 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
     expect(files).not.toContain("policy.json");
   });
 
+  it("to be a sandbox whose only way out is the folder with the runner's sockets", async () => {
+    use("codex");
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { args, env } = fake.call("codex");
+    const set = settings(args);
+    // Without the proxy feature, "enabled" opens every address, the browser's own port included.
+    expect(set["features.network_proxy"]).toBe("true");
+    expect(set["permissions.qa.network.unix_sockets"]).toBe(`{${JSON.stringify(env.AGENT_BROWSER_SOCKET_DIR)}="allow"}`);
+    expect(set).not.toHaveProperty("permissions.qa.network.domains");
+    expect(dirname(env.QA_BROWSER_TOOLS_SOCKET)).toBe(env.AGENT_BROWSER_SOCKET_DIR);
+  });
+
+  it.each([
+    ["starts no tools", 11, "cannot start"],
+    ["shows the home folder", 12, "home folder"],
+    ["leaves the network open", 13, "network"],
+    ["is unknown to this version of codex", 2, "could not be checked"],
+  ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message) => {
+    use("codex", {}, status);
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("QA_AI_ADAPTER=claude"),
+    });
+
+    expect(fake.wasCalled("codex")).toBe(false);
+    expect(fake.leftovers()).toEqual({ started: 0, folders: [], processes: [] });
+  });
+
   it("to be a sandbox without network and without writes in a text stage", async () => {
     use("codex");
 
@@ -225,6 +284,21 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
   ])("to be a readable folder no wider than needed for %s", (_case, program, folder) => {
     expect(installRoot(program, "/home/me")).toBe(folder);
   });
+
+  it("to be closed settings and data of a shared package folder, apart from the TLS settings node reads", () => {
+    const prefix = mkdtempSync(join(tmpdir(), "prefix-"));
+    for (const dir of ["bin", "etc/openssl@3", "etc/gnupg", "var"]) mkdirSync(join(prefix, dir), { recursive: true });
+    try {
+      expect(closedInside(prefix)).toEqual([
+        [join(prefix, "etc"), "none"],
+        [join(prefix, "var"), "none"],
+        [join(prefix, "etc", "openssl@3"), "read"],
+      ]);
+      expect(closedInside(join(prefix, "bin"))).toEqual([]);
+    } finally {
+      rmSync(prefix, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a CLI run as something that leaves nothing behind", () => {
@@ -248,8 +322,9 @@ describe("a CLI run as something that leaves nothing behind", () => {
   it("to be no process and no folder when the browser cannot be attached", async () => {
     use("claude", { agentBrowser: "refuses" });
 
+    // The address of a rented browser holds a key, so the error must not repeat it.
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: expect.stringContaining("cannot reach the browser"),
+      exitCode: 3, message: expect.stringContaining("cannot reach [redacted]"),
     });
 
     expect(fake.wasCalled("claude")).toBe(false);
@@ -266,11 +341,22 @@ describe("a CLI run as something that leaves nothing behind", () => {
     expect(fake.wasCalled("claude")).toBe(false);
   });
 
-  it("to be a refusal, and no model call, when the runner opened no browser", async () => {
+  it("to be a clear error, and nothing left, when the temp folder's path is too long for a socket", async () => {
     use("claude");
-    vi.stubEnv("BROWSER_CDP_URL", "");
+    const long = join(fake.env.TMPDIR, "x".repeat(60));
+    mkdirSync(long);
+    vi.stubEnv("TMPDIR", long);
 
-    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`") });
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("TMPDIR") });
+
+    expect(readdirSync(long)).toEqual([]);
+  });
+
+  it("to be a refusal, and no model call, when the runner opened no browser", async () => {
+    // An address in the operator's shell is a browser nobody guards.
+    use("claude");
+
+    await expect(runAgentAsync("q", null, { ...BROWSE, cdpUrl: undefined })).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`") });
 
     expect(fake.wasCalled("claude")).toBe(false);
   });

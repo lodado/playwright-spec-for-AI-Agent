@@ -94,9 +94,11 @@ export function withBrowserTools(query, env, browserTools) {
   const childEnv = { ...env };
   delete childEnv.QA_BROWSER_TOOLS_URL;
   delete childEnv.QA_BROWSER_TOOLS_TOKEN;
+  delete childEnv.QA_BROWSER_TOOLS_SOCKET;
   if (!browserTools) return { query, env: childEnv };
   childEnv.QA_BROWSER_TOOLS_URL = browserTools.url;
   childEnv.QA_BROWSER_TOOLS_TOKEN = browserTools.token;
+  if (browserTools.socket) childEnv.QA_BROWSER_TOOLS_SOCKET = browserTools.socket;
   const note = [
     "## qa_checkpoint and qa_upload_fixture in this run",
     `qa_checkpoint is available as a shell command: "${process.execPath}" "${CHECKPOINT_SCRIPT}" <checkId> <full-url>`,

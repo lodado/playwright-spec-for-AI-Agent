@@ -12,6 +12,7 @@
  * own, so any flag that is not listed here is refused.
  */
 import { spawnSync } from "node:child_process";
+import { delimiter, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const COMMANDS = new Set([
@@ -32,10 +33,24 @@ const LOOKS_LIKE_FLAG = /^--?[a-z]/i;
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const WEB_ADDRESS = /^https?:\/\//i;
 
+/**
+ * All agent-browser gets to see of the environment. A proxy variable, which
+ * Codex's sandbox and many shell profiles set, makes it start a browser of its
+ * own instead of using the open one.
+ */
+const PASSED_ON = [
+  "HOME", "TMPDIR", "LANG", "LC_ALL",
+  "AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_SESSION", "AGENT_BROWSER_ACTION_POLICY",
+  "AGENT_BROWSER_CONFIG", "AGENT_BROWSER_IDLE_TIMEOUT_MS",
+];
+
 /** Why this command line is refused, or null when it may run. */
 export function refusalOf([command, ...args]) {
+  // The runner's own check that this command starts where the agent works.
+  if (command === "--version" && args.length === 0) return null;
   if (!COMMANDS.has(command)) {
-    return `unknown command ${JSON.stringify(command ?? "")}. Use one of: ${[...COMMANDS].join(", ")}.`;
+    // Not repeated: a command line can hold what a shell made of `$SOME_KEY`.
+    return `unknown command. Use one of: ${[...COMMANDS].join(", ")}.`;
   }
   const flag = args.find(arg => LOOKS_LIKE_FLAG.test(arg) && !FLAGS.has(arg.split("=")[0]));
   if (flag) return `the option ${flag} is not available here.`;
@@ -52,7 +67,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`qa-browser: ${refusal}`);
     process.exit(2);
   }
-  const { status, error } = spawnSync("agent-browser", args, { stdio: "inherit" });
+  // Not looked up on PATH: a login shell can put a folder first that a sandbox
+  // refuses, and Node ends its search there with EPERM.
+  const program = process.env.QA_AGENT_BROWSER || "agent-browser";
+  const { status, error } = spawnSync(program, args, {
+    stdio: "inherit",
+    env: {
+      ...Object.fromEntries(PASSED_ON.filter(name => process.env[name]).map(name => [name, process.env[name]])),
+      PATH: [dirname(process.execPath), dirname(program), "/usr/bin", "/bin"].join(delimiter),
+    },
+  });
   if (error) console.error(`qa-browser: ${error.message}`);
   process.exit(status ?? 1);
 }

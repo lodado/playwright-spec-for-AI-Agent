@@ -26,7 +26,8 @@ async function rows(adapter: string) {
 
 beforeEach(() => {
   resetProjectConfigForTests();
-  root = mkdtempSync(join(tmpdir(), "qa-doctor-cli-"));
+  // A short name: a socket's whole path has to fit into about 100 bytes.
+  root = mkdtempSync(join(tmpdir(), "doc-"));
   mkdirSync(join(root, "bin"));
   vi.stubEnv("PATH", [join(root, "bin"), "/usr/bin", "/bin"].join(":"));
   vi.stubEnv("TMPDIR", root);
@@ -72,10 +73,12 @@ describe("doctor as a check of the claude adapter", () => {
 
 describe("doctor as a check of codex's sandbox", () => {
   it.each([
-    ["holds", 10, "pass", "cannot read the home folder"],
+    ["holds", 10, "pass", "neither the home folder nor the network"],
     ["keeps the tools from starting", 11, "fail", "cannot start"],
-    ["leaves the home folder open", 12, "warn", "can read your home folder"],
-    ["is unknown to this version of codex", 2, "warn", "could not be checked"],
+    // A judge run refuses these too, so they are failures and not warnings.
+    ["leaves the home folder open", 12, "fail", "home folder"],
+    ["leaves the network open", 13, "fail", "network"],
+    ["is unknown to this version of codex", 2, "fail", "could not be checked"],
   ])("to be told when it %s", async (_case, status, expected, detail) => {
     install("codex", status);
     install("agent-browser", 0);
