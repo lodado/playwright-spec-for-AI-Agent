@@ -191,8 +191,8 @@ borrows the session.
    `google-chrome` instead of the macOS app path, with the same flags.
 
 2. Start that browser with the dedicated `--user-data-dir` and sign in. Close
-   every tab that shows another site, such as the identity provider's: `judge`
-   refuses to attach while one is open, because the agent could read it.
+   every tab that shows another site, such as the identity provider's, or a local
+   file: `judge` refuses to attach while one is open, because the agent could read it.
 
 3. Judge through it:
 

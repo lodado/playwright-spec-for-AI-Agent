@@ -860,7 +860,7 @@ Config file names (first match wins):
   playwright-spec-qa.config.mjs | .js | .cjs | .json  (legacy)
 
 Example playwright-spec-for-ai-agent.config.mjs:
-  import { defineConfig } from "playwright-spec-for-ai-agent/scripts/hermes-qa-project-config.mjs";
+  import { defineConfig } from "playwright-spec-for-ai-agent/config";
 
   export default defineConfig({
     root: process.cwd(),

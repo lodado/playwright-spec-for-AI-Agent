@@ -153,23 +153,44 @@ function originOf(address) {
 }
 
 /**
- * The tabs a capture may use. An agent can open a tab with a text of its own
- * choice, and a capture is what its quotes are checked against. Without a list
- * of origins there is nothing to tell the tabs apart by.
+ * A browser's address without what can open it: user, path, and query. A hosted
+ * browser puts its key there, and messages end up in run records and CI logs.
+ *
+ * @param {string} address
  */
-function siteTabs(context, allowedOrigins) {
-  const allowed = normalizeOrigins(allowedOrigins);
-  if (allowed.size === 0) return context;
-  return { pages: () => context.pages().filter(page => allowed.has(originOf(page.url()))) };
+export function browserAddress(address) {
+  const origin = originOf(address);
+  return origin && origin !== "null" ? origin : "the configured address";
 }
 
-/** Sites open in the operator's browser that the run has no business with. */
-function otherSites(browser, allowedOrigins) {
-  const allowed = normalizeOrigins(allowedOrigins);
-  if (allowed.size === 0) return [];
-  const open = browser.contexts().flatMap(context => context.pages()).map(page => page.url())
-    .filter(address => /^https?:/i.test(address)).map(originOf);
-  return [...new Set(open)].filter(origin => !allowed.has(origin));
+/** Playwright's messages repeat the address it tried, more than once. */
+function withoutBrowserKeys(text) {
+  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, browserAddress);
+}
+
+/**
+ * The tabs a capture may use. An agent can open a tab with a text of its own
+ * choice, and a capture is what its quotes are checked against. A project can
+ * set `allowedOrigins: false`; then there is nothing to tell the tabs apart by.
+ */
+function siteTabs(context, siteOrigins) {
+  const site = normalizeOrigins(siteOrigins);
+  if (site.size === 0) return context;
+  return { pages: () => context.pages().filter(page => site.has(originOf(page.url()))) };
+}
+
+/**
+ * What is open in the operator's browser that the run has no business with,
+ * except the browser's own pages, such as a new tab. A local file is named by
+ * its scheme only: its path is nobody else's business either.
+ */
+function otherSites(browser, siteOrigins) {
+  const site = normalizeOrigins(siteOrigins);
+  if (site.size === 0) return [];
+  const others = browser.contexts().flatMap(context => context.pages()).map(page => page.url())
+    .filter(address => address !== "" && !/^(?:about|chrome|edge):/i.test(address) && !site.has(originOf(address)))
+    .map(address => /^https?:/i.test(address) ? originOf(address) : `a ${address.slice(0, address.indexOf(":") + 1)} page`);
+  return [...new Set(others)];
 }
 
 function isMainFrameNavigation(request) {
@@ -257,12 +278,17 @@ function firstVideo(context) {
  * cannot fire while the event loop is blocked, so an interval would silently
  * capture nothing. `close()` calls it once for the settled end state, and an
  * async adapter can call it between steps.
+ *
+ * `allowedOrigins` and `blockMutations` switch the live guards on, so a run whose
+ * agent freezes this process leaves them out. `siteOrigins` says which tabs show
+ * the site under test, which every run knows.
  */
 export async function launchAuthenticatedBrowser({
   root = process.cwd(),
   recordVideoDir = null,
   evidenceDir = null,
   allowedOrigins = [],
+  siteOrigins = allowedOrigins,
   blockMutations = false,
   label = "session",
   chromiumFactory = importChromium,
@@ -283,7 +309,7 @@ export async function launchAuthenticatedBrowser({
   };
   try {
     return await launchIntoProfile(profile.dir, {
-      recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+      recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
       tracesDir: traces?.dir, removeFolders,
     });
   } catch (error) {
@@ -306,7 +332,7 @@ function createTemporaryFolder(prefix) {
 }
 
 async function launchIntoProfile(profileDir, {
-  recordVideoDir, evidenceDir, allowedOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+  recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
   tracesDir, removeFolders,
 }) {
   const chromium = await chromiumFactory();
@@ -368,7 +394,7 @@ async function launchIntoProfile(profileDir, {
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      siteTabs(context, allowedOrigins),
+      siteTabs(context, siteOrigins),
       evidenceDir,
       captureLabel
     );
@@ -444,6 +470,7 @@ export async function connectExistingBrowser({
   evidenceDir = null,
   label = "session",
   allowedOrigins = [],
+  siteOrigins = allowedOrigins,
   blockMutations = false,
   chromiumFactory = importChromium,
 } = {}) {
@@ -469,7 +496,7 @@ export async function connectExistingBrowser({
     browser = await chromium.connectOverCDP(cdpUrl);
   } catch (cause) {
     throw new EnvironmentError(
-      `Could not attach to a browser at ${cdpUrl}: ${describe(cause)}`,
+      `Could not attach to a browser at ${browserAddress(cdpUrl)}: ${withoutBrowserKeys(describe(cause))}`,
       {
         hint: [
           "Start Chrome with a dedicated profile and remote debugging, sign in there, then re-run:",
@@ -483,10 +510,10 @@ export async function connectExistingBrowser({
 
   // The agent could read them, and what they do in the background would count
   // against the page under test.
-  const others = otherSites(browser, allowedOrigins);
+  const others = otherSites(browser, siteOrigins);
   if (others.length > 0) {
     await browser.close();
-    throw new EnvironmentError(`The browser at ${cdpUrl} has tabs open on other sites: ${others.join(", ")}.`, {
+    throw new EnvironmentError(`The browser at ${browserAddress(cdpUrl)} has tabs open on other sites: ${others.join(", ")}.`, {
       hint: "Close them, or start a browser for QA only. Sign in to the site under test there, and leave no other tab open.",
     });
   }
@@ -520,7 +547,7 @@ export async function connectExistingBrowser({
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      siteTabs(context, allowedOrigins),
+      siteTabs(context, siteOrigins),
       evidenceDir,
       captureLabel
     );

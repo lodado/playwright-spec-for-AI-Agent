@@ -44,7 +44,7 @@ import {
 } from "./page-qa-paths.mjs";
 import { parseSpecDirectory } from "./spec-annotation-reader.mjs";
 import { buildJudgeTargetUrl, redactEmail } from "./staging-qa-config.mjs";
-import { hasSessionProfile } from "./qa-browser-session.mjs";
+import { browserAddress, hasSessionProfile } from "./qa-browser-session.mjs";
 import { verifyLedger } from "./qa-run-ledger.mjs";
 import { ledgerIo, specDirIo } from "./node-io.mjs";
 import { browserbaseOptions, readBrowserbaseContext, resolveBrowserProvider, launchBrowserbaseSession } from "./browser-provider.mjs";
@@ -513,7 +513,7 @@ function credentialVerdicts({ authPages, seededPages, email, password, session, 
       check(
         "credentials",
         "skip",
-        `QA_BROWSER_CDP_URL=${attachUrl} — judge attaches to your browser, no credentials needed`
+        `QA_BROWSER_CDP_URL=${browserAddress(attachUrl)} — judge attaches to your browser, no credentials needed`
       ),
     ];
   }

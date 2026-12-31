@@ -70,13 +70,15 @@ function freezesRunner(run) {
 
 /** The runner-owned browser of one session, or null for an adapter that brings its own. */
 async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations }) {
-  const { paths, config, attachUrl } = run;
+  const { paths, config, attachUrl, allowedOrigins: siteOrigins } = run;
   if (!opensRunnerBrowser(run)) return null;
   if (attachUrl) {
     // The operator's own browser, already signed in — the only path an
     // identity provider that blocks automated browsers leaves open. It records
     // no HAR, so these guards are the only thing that sees a forbidden request.
-    return connectExistingBrowser({ cdpUrl: attachUrl, evidenceDir: paths.evidenceDir, label, allowedOrigins, blockMutations });
+    return connectExistingBrowser({
+      cdpUrl: attachUrl, evidenceDir: paths.evidenceDir, label, allowedOrigins, siteOrigins, blockMutations,
+    });
   }
   const isPublic = !isAuthRequired(config);
   return launchAuthenticatedBrowser({
@@ -84,6 +86,7 @@ async function openRunnerBrowser(run, { label, allowedOrigins, blockMutations })
     evidenceDir: paths.evidenceDir,
     label,
     allowedOrigins,
+    siteOrigins,
     blockMutations,
     sessionCookies: isPublic ? [] : await seedRunnerProfile(run),
     temporaryProfile: isPublic,

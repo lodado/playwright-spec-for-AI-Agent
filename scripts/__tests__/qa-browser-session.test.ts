@@ -318,6 +318,49 @@ describe("runner-owned evidence", () => {
     expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
   });
 
+  it("tells the site's tabs apart without live guards too, which a CLI that freezes the runner cannot have", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { calls, session } = await launch(root, {
+      pages: [{ url: "data:text/html,score 98", aria: "- text: score 98" }, { url: "https://staging.test/score", aria: "- text: score —" }],
+      session: { evidenceDir: join(root, "evidence"), siteOrigins: ["https://staging.test"] },
+    });
+    const { ariaSnapshots } = await session.close();
+    const attached = fakeChromium(fakePage({}), fakePage({ url: "https://mail.example.net/inbox" }));
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: attached.chromium, siteOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3 });
+
+    expect(ariaSnapshots.map((path: string) => readFileSync(path, "utf8"))).toEqual(["- text: score —"]);
+    expect([calls.routeHandler, attached.calls.routeHandler]).toEqual([undefined, undefined]);
+  });
+
+  it("refuses the operator's browser while a tab shows a local file, and never names the file", async () => {
+    const { chromium } = fakeChromium(
+      fakePage({}), fakePage({ url: "about:blank" }), fakePage({ url: "file:///Users/me/salaries.html" }), fakePage({ url: "data:text/html,hello" }),
+    );
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3, message: expect.stringMatching(/other sites: a file: page, a data: page\.$/) });
+  });
+
+  it("names the operator's browser by its host only, because its address can hold a key", async () => {
+    const cdpUrl = "wss://me:pass-1@browsers.example.net/devtools/key-2?token=key-3";
+    const { chromium } = fakeChromium(fakePage({}), fakePage({ url: "https://mail.example.net/" }));
+    const unreachable = async () => ({
+      async connectOverCDP() {
+        throw new Error(`connect ECONNREFUSED\nCall log:\n  - <ws connecting> ${cdpUrl}`);
+      },
+    });
+    const messageOf = (chromiumFactory: () => Promise<unknown>) =>
+      connectExistingBrowser({ cdpUrl, chromiumFactory, allowedOrigins: ["https://staging.test"] }).catch((error: Error) => error.message);
+
+    expect(await messageOf(chromium)).toBe("The browser at wss://browsers.example.net has tabs open on other sites: https://mail.example.net.");
+    expect(await messageOf(unreachable)).toBe(
+      "Could not attach to a browser at wss://browsers.example.net: connect ECONNREFUSED\nCall log:\n  - <ws connecting> wss://browsers.example.net",
+    );
+  });
+
   it("disconnects from the operator's browser when its request guards cannot be installed", async () => {
     const { calls, chromium } = fakeChromium(fakePage({}));
     calls.routeError = new Error("no guards");

@@ -321,4 +321,22 @@ describe("credential readiness", () => {
       }
     },
   );
+
+  it("names the attached browser by its host only, because its address can hold a key", async () => {
+    const configPath = join(root, "playwright-spec-for-ai-agent.config.mjs");
+    writeFileSync(configPath, `export default ${JSON.stringify({
+      root,
+      paths: { specDir: join(root, "specs"), outputDir: join(root, "__QA__") },
+      staging: { authRequired: true },
+      pages: { demo: { baseUrl: "https://staging.acme.test", targetPath: "/dashboard" } },
+    })};\n`);
+    vi.stubEnv("QA_BROWSER_CDP_URL", "wss://me:pass-1@browsers.example.net/devtools/key-2?token=key-3");
+    vi.stubEnv("QA_BROWSER_PROVIDER", "");
+    vi.stubGlobal("fetch", vi.fn());
+
+    const report = await collectDoctorReport([`--config=${configPath}`, `--project-root=${root}`]);
+
+    expect(find(report, "credentials").detail)
+      .toBe("QA_BROWSER_CDP_URL=wss://browsers.example.net — judge attaches to your browser, no credentials needed");
+  });
 });

@@ -194,6 +194,14 @@ describe("runAgentInBrowser as a CLI that freezes the runner while it works", ()
     expect(violations.map(violation => violation.kind)).toEqual(["unexpected-mutation"]);
   });
 
+  it("to be a browser that still knows which tabs belong to the site", async () => {
+    await runAgentInBrowser(runFor(PLAIN_CLI), request());
+    await runAgentInBrowser(runFor(PLAIN_CLI, { attachUrl: "http://127.0.0.1:9333" }), request());
+
+    expect(mocks.launch.mock.calls[0][0]).toMatchObject({ allowedOrigins: [], siteOrigins: [ORIGIN] });
+    expect(mocks.connect.mock.calls[0][0]).toMatchObject({ allowedOrigins: [], siteOrigins: [ORIGIN] });
+  });
+
   it("to be the browser's address in the environment only while the agent runs", async () => {
     let seen: string | undefined;
     mocks.runInProcess.mockImplementation(async () => {
