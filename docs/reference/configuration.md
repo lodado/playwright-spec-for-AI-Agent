@@ -126,10 +126,10 @@ explicit array to widen it, or `false` to disable origin pinning altogether. A
 placeholder or unparseable `baseUrl` yields an empty list, which means "no
 restriction" — pinning needs a real origin to pin to.
 
-What enforcement looks like depends on the adapter. An adapter that leaves the
-Node event loop free gets live request interception, and off-origin main-frame
-navigations are aborted; a blocking adapter gets the same coverage from
-post-run HAR inspection. See [Adapters](./adapters.md).
+What enforcement looks like depends on the adapter. Most get live request
+interception, and off-origin main-frame navigations are aborted; the rest get the
+same coverage from post-run HAR inspection. See
+[Adapters](./adapters.md#capability-descriptor).
 
 ### `versionUrl`
 
@@ -137,9 +137,10 @@ post-run HAR inspection. See [Adapters](./adapters.md).
 `buildId`, `build`, `version`, `commit`, `sha`, `revision` in a JSON body. A
 plain-text body is used as-is, truncated to 200 characters.
 
-When that build id matches the one the last **passing** judgment ran against
-*and* the spec hash is unchanged, `judge` and `review` are skipped.
-`--force-judge` overrides. An unreachable or non-OK endpoint judges anyway: the
+When that build id matches the one an earlier `nightly` judged as **pass**, and
+neither the tests nor the spec document changed since, `judge` and `review` are
+skipped. A `judge` you ran by hand in between ends that: it may have judged
+another target. `--force-judge` overrides. An unreachable or non-OK endpoint judges anyway: the
 gate is a cost optimisation, never a block.
 
 ### `storageState`
@@ -254,12 +255,14 @@ notify, but it can never change what the run decided.
 | `BROWSERBASE_API_KEY` / `BROWSERBASE_PROJECT_ID` | private Browserbase API credentials and project scope |
 | `QA_BROWSERBASE_PROFILE` | Context account profile, default `default`, scoped to project and site origin |
 | `QA_BROWSERBASE_TIMEOUT_SECONDS` | remote session timeout, default `600`, range `60..21600` |
-| `QA_JUDGE_MAX_TURNS`                      | override the judge's computed turn budget (otherwise `12 + 8 × executable tests`, clamped to 20–150) |
+| `QA_JUDGE_MAX_TURNS`                      | override the turn budget of one judge session (otherwise 20 for its one test). Read only by adapters with `supportsMaxTurns` |
 | `QA_RECORD_VIDEO`                         | any non-empty value records webm — runner-launched browser only            |
 | `QA_FIXTURE_DIR`                          | directory of per-stage `<stage>.json` responses for the `fixture` adapter  |
 | `QA_AGENT_CMD`                            | agent CLI for the `exec` adapter                                           |
 | `QA_AGENT_AUTH`                           | `cdp-attach` to declare the exec CLI honours `BROWSER_CDP_URL`             |
-| `QA_AGENT_TIMEOUT_MS`                     | `exec` adapter timeout (default 600000)                                    |
+| `QA_AGENT_TIMEOUT_MS`                     | `claude`, `codex`, and `exec` timeout for one AI session (default 600000)  |
+| `QA_CLAUDE_MODEL`                         | model of the `claude` adapter (default `sonnet`)                           |
+| `QA_CODEX_MODEL`                          | model of the `codex` adapter (default: Codex's own)                        |
 | `HERMES_INFERENCE_MODEL`                  | Hermes model; otherwise read from `~/.hermes/config.yaml`                  |
 | `HERMES_INFERENCE_BASE_URL`               | self-hosted or proxy inference endpoint                                    |
 | `HERMES_QA_TIMEOUT_MS`                    | Hermes adapter timeout (default 600000)                                    |

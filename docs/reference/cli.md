@@ -14,9 +14,10 @@ For what the stages mean, read
 npx playwright-spec-for-ai-agent <command> [options]
 ```
 
-Eight pipeline commands run in this order: `spec`, `abstract-ai`, `login`,
-`judge`, `review`, `slack`, `issues`, `nightly`. Six operator commands inspect
-or rehearse a project: `doctor`, `show`, `report`, `handoff`, `ack`, `demo`.
+Nine pipeline commands run in this order: `spec-doc` (`spec` and `abstract-ai`
+in one step), `login`, `judge`, `review`, `slack`, `issues`, and `nightly`, which
+runs the others. Seven operator commands inspect or rehearse a project:
+`doctor`, `show`, `report`, `handoff`, `ack`, `benchmark`, `demo`.
 
 Two conventions apply to every command:
 
@@ -32,6 +33,37 @@ space-separated form (`--page pricing`) for the flags it lists in `VALUE_FLAGS`
 and rewrites them before spawning the stage script; see
 [Router and stage-script drift](#router-and-stage-script-drift) for the flags it
 does not rewrite.
+
+## spec-doc
+
+Reads a page's annotated Playwright tests and writes, or updates, its
+[spec document](./artifacts.md#the-spec-document): one file per page, one block
+per test. It runs `spec` and then `abstract-ai`. Read the document, correct it,
+and commit it — `judge` judges against it and nothing else.
+
+| Option                          | Default | Required | Effect                                                                  |
+| ------------------------------- | ------- | -------- | ------------------------------------------------------------------------ |
+| `--page=<slug>`                 | —       | yes      | Page id.                                                                |
+| `--spec-dir=<path>`             | config  | no       | Folder of the page's Playwright tests, and of the document.              |
+| `--on-conflict=<keep\|rewrite>` | unset   | no       | What happens to a block that a person edited and whose test changed.    |
+| `--force`                       | off     | no       | Write every block again, not only new and changed ones.                 |
+| `--dry-run`                     | off     | no       | Write the prompt and stop before calling the agent.                     |
+| `--allow-missing-fixtures`      | off     | no       | As for `spec`.                                                          |
+
+An update writes a block for each new or changed test, drops the block of a
+deleted test, and leaves the rest byte for byte as it is. It never touches your
+sentences without being told to. When a block you edited belongs to a test that
+changed or is gone, the command writes nothing, names the block, and exits 2:
+
+- `--on-conflict=keep` keeps your sentences and marks them as reviewed for the
+  new test. When the test's policy changed, adapt the block and its `Policy`
+  line first.
+- `--on-conflict=rewrite` has the agent write them again.
+
+Reads and writes: as `spec` and `abstract-ai` below.
+
+Exit codes: 0 when the document is up to date. 2 for usage errors and for a
+conflict. 3 and 4 as for `abstract-ai`.
 
 ## spec
 
@@ -58,24 +90,28 @@ Annotation syntax lives in [Annotations](./annotations.md).
 
 ## abstract-ai
 
-Sends the annotated spec to the AI agent, which writes a Given/When/Then live
-plan. The agent receives each test's title and its declared annotations, not the
-Playwright body: the plan states the behaviour the check defends, and the body is
-quoted later for the judge that verifies it.
+The second half of `spec-doc`: sends new and changed tests to the AI agent, which
+writes their Given/When/Then/Never blocks. The agent receives each test's title,
+its annotations, and its Playwright code. The title is the authority; the code is
+reference for what the title leaves open. When every block is up to date, no
+agent is called.
 
-| Option                  | Default | Required | Effect                                                          |
-| ----------------------- | ------- | -------- | ---------------------------------------------------------------- |
-| `--page=<slug>`         | —       | yes      | Page id.                                                        |
-| `--dry-run`             | off     | no       | Write the prompt and stop before calling the agent.             |
-| `--force`               | off     | no       | Regenerate even when the input hash is unchanged.               |
+| Option                          | Default | Required | Effect                                                  |
+| ------------------------------- | ------- | -------- | -------------------------------------------------------- |
+| `--page=<slug>`                 | —       | yes      | Page id.                                                |
+| `--dry-run`                     | off     | no       | Write the prompt and stop before calling the agent.     |
+| `--force`                       | off     | no       | Write every block again.                                |
+| `--on-conflict=<keep\|rewrite>` | unset   | no       | As for `spec-doc`.                                      |
 
-Reads: `<page>-qa-spec.json`.
+Reads: `<page>-qa-spec.json`, the test files it was made from, and the existing
+spec document.
 
-Writes: `<page>-qa-spec-live.json`, `<page>-qa-spec-live.md`,
+Writes: `{page}.qa-spec.md` next to the tests, and in the output directory
+`<page>-qa-spec-live.json`, `<page>-qa-spec-live.md`,
 `<page>-qa-abstract-audit.json`, `<page>-hermes-abstract-query.txt`,
 `<page>-hermes-abstract-raw-output.txt`.
 
-Exit codes: 0 on success or on a skipped regeneration. 2 for usage errors.
+Exit codes: 0 when the document is up to date. 2 for usage errors and conflicts.
 3 when the agent CLI, model, or provider key is missing. 4 when the agent ran
 but returned output the harness cannot use.
 
@@ -115,7 +151,9 @@ The three session paths, and when to pick each, are in
 ## judge
 
 Opens the target page in a browser through the AI agent and judges the live DOM
-against the live plan.
+against the page's [spec document](./artifacts.md#the-spec-document). Each test
+is judged in an AI session and a browser of its own, one after the other. The
+run's verdict is the worst of them.
 
 | Option                                    | Default  | Required | Effect                                                                                     |
 | ----------------------------------------- | -------- | -------- | ------------------------------------------------------------------------------------------- |
@@ -129,8 +167,9 @@ against the live plan.
 | `--credentials-in-prompt`                 | off      | no       | Legacy: embed credentials in the agent prompt instead of using the login session.          |
 | `--expected-plan=<plan>`                  | config   | no       | Plan label the scenarios assume.                                                           |
 | `--expected-subscription-status=<status>` | config   | no       | Expected account state, uppercased. `--expected-account-state=` is the current name.       |
+| `--state=<id>`                            | detected | no       | Judge the tests of this account state, without detecting it. Must be a `@qa-scenario` id of the page. |
 | `--account-notes=<text>`                  | config   | no       | Free text forwarded verbatim into the agent prompt.                                        |
-| `--cdp-url=<url>`                         | `QA_BROWSER_CDP_URL` | no | Judge through a browser you already run and signed into.                              |
+| `--cdp-url=<url>`                         | `QA_BROWSER_CDP_URL` | no | Judge through a browser you already run and signed into. Use one that is for QA only: the request guards cover all of its tabs. |
 | `--browser-provider=<name>` | `QA_BROWSER_PROVIDER`, else `local` | no | `browserbase` requires a CDP-capable adapter and rejects explicit CDP/credential-prompt conflicts. |
 | `--browserbase-profile=<name>` | `QA_BROWSERBASE_PROFILE`, else `default` | no | Reuse this account's scoped Context, unless storageState is configured. |
 | `--browserbase-timeout=<seconds>` | `QA_BROWSERBASE_TIMEOUT_SECONDS`, else `600` | no | Remote session timeout, `60..21600`. |
@@ -138,20 +177,23 @@ against the live plan.
 | `--non-interactive`                       | off in a TTY | no   | Skip prompts. `--yes` and `-y` are aliases; `CI=true` has the same effect.                 |
 | `--dry-run`                               | off      | no       | Write the prompt and plan, then stop before calling the agent.                             |
 
-Reads: `<page>-qa-spec-live.md`.
+Reads: `<page>-qa-spec.json` and the spec document `{page}.qa-spec.md`.
 
 Writes: `<page>-hermes-judgment.json`, `<page>-hermes-judgment.md`,
-`<page>-qa-judge-plan.md`, `<page>-hermes-query.txt`,
-`<page>-hermes-raw-output.txt`, `<page>-qa-evidence-manifest.json`,
+`<page>-qa-judge-plan.md`, one `<page>-hermes-query-checkN.txt` and
+`<page>-hermes-raw-output-checkN.txt` per AI session,
+`<page>-qa-evidence-manifest.json`,
 `<page>-qa-report.ctrf.json`, `<page>-qa-verdict-history.json`, an appended
 `<page>-qa-runs.jsonl`, an `evidence/` directory, and a `videos/` directory when
 `QA_RECORD_VIDEO` is set. Appends markdown to `$GITHUB_STEP_SUMMARY` when that
 variable is set.
 
 Exit codes: 0 when the verdict passes the `--fail-on` gate. 1 when it does not.
-2 for usage errors, including an unknown `--fail-on` value. 3 when the agent
+2 for usage errors, including an unknown `--fail-on` or `--state` value, and a
+spec document that is missing or does not match the tests. 3 when the agent
 backend, credentials, or staging origin are unusable. 4 when the agent returned
-unusable output.
+unusable output. 129, 130, or 143 when SIGHUP, SIGINT, or SIGTERM stopped the
+run; no verdict is written then.
 
 How a verdict is reached, and which floors can downgrade it, is in
 [How verdicts are decided](../explanation/how-verdicts-are-decided.md).
@@ -221,10 +263,15 @@ or many.
 | `--with-issues`        | off     | no              | Run the `issues` stage after `review` for each page.                            |
 | `--review-on=<mode>`   | `fail`  | no              | `always` \| `fail` \| `never` — when to run the review stage.                   |
 | `--skip-review`        | off     | no              | Alias of `--review-on=never`.                                                   |
-| `--skip-abstract-ai`   | off     | no              | Reuse the existing live plan.                                                   |
-| `--force-abstract`     | off     | no              | Re-run `abstract-ai` even when the spec hash is unchanged.                       |
+| `--skip-abstract-ai`   | off     | no              | Never write a spec document, even when the page has none.                        |
+| `--force-abstract`     | off     | no              | Update the page's spec document before judging.                                  |
 | `--force-judge`        | off     | no              | Judge even when `versionUrl` reports an already-passed build.                    |
 | `--non-interactive`    | off in a TTY | no         | Forwarded to `judge`.                                                            |
+
+A page that has a spec document is judged against it as it is: `nightly` does not
+change a document people reviewed. When the tests changed since, `judge` stops
+that page with exit 2 until somebody runs `spec-doc`. A page without a document
+gets one, with a warning that nobody reviewed it.
 
 Every argv entry `nightly` does not consume itself is forwarded to the stage
 scripts, so `--fail-on=`, `--samples=`, `--notify=`, and `--strict-config` reach
@@ -368,7 +415,8 @@ reviewer's flags, and how often the check has flipped across same-spec runs.
 
 Reads: `<page>-hermes-judgment.json`, falling back to
 `<page>-qa-evidence-manifest.json` for per-check results when the judgment
-recorded none; `<page>-qa-spec-live.md` for each check's contract;
+recorded none; `<page>-qa-judge-plan.md` for each check's contract, falling back
+to `<page>-qa-spec-live.md`;
 `<page>-qa-spec.json` for the spec file behind it;
 `<page>-hermes-judge-review.json`; `<page>-qa-verdict-history.json`.
 
@@ -425,7 +473,7 @@ a throwaway config and passes `--config=`, `--project-root=`,
 
 Reads: the bundled demo spec and fixture responses.
 
-Writes: the throwaway project's `__QA__` directory, removed on exit unless
+Writes: the throwaway project with its spec document and `__QA__` directory, removed on exit unless
 `--keep` or `--out=` was passed.
 
 Exit codes: 0 even when a stage exits non-zero — `demo` prints the stage's exit

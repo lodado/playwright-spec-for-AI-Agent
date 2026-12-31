@@ -1,15 +1,16 @@
 # Run an adapter
 
 Choose an AI backend, configure its browser access, and run one page through
-`abstract-ai`, `judge`, and `review`. This guide assumes you already have a
+`spec-doc`, `judge`, and `review`. This guide assumes you already have a
 project config and annotated specs. Start with [Get started](../get-started.md)
 if you do not.
 
 **An adapter chooses the agent. A browser provider chooses the browser.**
 `QA_AI_ADAPTER` defaults to `hermes`; `QA_BROWSER_PROVIDER` defaults to `local`.
 Browserbase is a browser provider, not an AI adapter. Its judge path requires
-`cdp-attach`, so use Hermes or a correctly configured exec/custom adapter. Aside,
-fixture, and credentials-in-prompt execution cannot use that path.
+`cdp-attach`, so use Hermes or a correctly configured exec/custom adapter. The
+`claude` and `codex` adapters also declare it, but are not verified there.
+Aside, fixture, and credentials-in-prompt execution cannot use that path.
 
 ## 1. Prepare the project
 
@@ -37,6 +38,39 @@ npx playwright-spec-for-ai-agent spec --page=pricing
 The `spec` stage reads annotations and does not call an AI adapter.
 
 ## 2. Configure an adapter
+
+### Claude and Codex
+
+Use a CLI you are already signed in to. This is the shortest setup. `codex` can
+judge on macOS only; on Linux, most CI runners included, use `claude`.
+
+**Prerequisite:** an authenticated `claude` or `codex` CLI, and
+[`agent-browser`](https://github.com/vercel-labs/agent-browser), the command the
+agent works in the runner's browser with:
+
+```bash
+npm install -g agent-browser
+```
+
+**Configure:**
+
+```bash
+export QA_AI_ADAPTER=claude   # or codex
+# Optional: pin the model. Unset, claude uses `sonnet` and codex its own default.
+# export QA_CLAUDE_MODEL='your-model-name'
+# export QA_CODEX_MODEL='your-model-name'
+```
+
+There is no `QA_AGENT_CMD`, `QA_AGENT_AUTH`, or MCP configuration to write. For
+a page that needs a login, sign in once with the `login` command.
+`--credentials-in-prompt` is refused: the agent never sees the credentials.
+
+**Run and verify:** use the [shared run sequence](#3-run-and-verify). `doctor`
+checks both programs and the CLI's login. For `codex` it also starts the
+browser command in Codex's sandbox and confirms that neither your home folder
+nor the network can be reached from there. A `judge` run repeats that check and
+refuses to start when it fails. What each agent can reach is listed in
+[the adapters reference](../reference/adapters.md#claude-and-codex).
 
 ### Hermes
 
@@ -113,6 +147,9 @@ Do not select Browserbase for this adapter.
 
 ### Exec with Claude Code
 
+Prefer the built-in [`claude` adapter](#claude-and-codex). Use this recipe when
+the agent has to work through a Playwright MCP server instead.
+
 **Prerequisite:** an authenticated `claude` CLI and a Playwright MCP server
 configuration supported by your installed versions. The browser tool must
 inherit `PLAYWRIGHT_MCP_CDP_ENDPOINT` and attach to it. Merely setting
@@ -173,6 +210,10 @@ same rules as Hermes's `qa_upload_fixture`. The upload preflight probes this
 runner-owned bridge directly, without a model call.
 
 ### Exec with Codex and agent-browser
+
+Prefer the built-in [`codex` adapter](#claude-and-codex): this wrapper leaves
+Codex's network open and its reads unlimited, and a run that times out can leave
+an `agent-browser` process behind. It stays for setups that already use it.
 
 **Prerequisite:** authenticated `codex` and
 [`agent-browser`](https://github.com/vercel-labs/agent-browser) CLIs on `PATH`.
@@ -310,7 +351,8 @@ With one adapter configured, run these commands in order:
 
 ```bash
 npx playwright-spec-for-ai-agent doctor --page=pricing
-npx playwright-spec-for-ai-agent abstract-ai --page=pricing
+npx playwright-spec-for-ai-agent spec-doc --page=pricing
+# Read the spec document it wrote, correct it, and commit it.
 npx playwright-spec-for-ai-agent judge --page=pricing
 npx playwright-spec-for-ai-agent review --page=pricing
 npx playwright-spec-for-ai-agent show --page=pricing

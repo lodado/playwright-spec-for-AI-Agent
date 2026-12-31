@@ -12,7 +12,7 @@ Two routes. Take the first one that fits:
 2. **Anything else** — an SDK, an HTTP API, a CLI with a different I/O shape.
    Write a module that exports `run`.
 
-The four built-in adapters and what they declare are in
+The built-in adapters, `claude` and `codex` among them, and what they declare are in
 [Adapters](../reference/adapters.md). Read that first if you are not sure your
 backend needs a new adapter at all.
 
@@ -89,7 +89,7 @@ export function run(query, maxTurns, options = {}) {
 
 `run` may return either a plain object or a Promise. Synchronous adapters remain
 compatible with `runAgent`; asynchronous adapters should be called through
-`runAgentAsync` (the built-in `stagehand` adapter uses this path). The CLI
+`runAgentAsync` (the built-in `claude`, `codex`, and `stagehand` adapters use this path). The CLI
 pipeline awaits the async entrypoint for every stage.
 
 `options` carries `{ paths, secrets, requiredKeys, requiredKeyGroups, mode }`.
@@ -148,13 +148,17 @@ export const capabilities = { auth: "cdp-attach", supportsMaxTurns: true };
 ```
 
 The defaults are `auth: "credentials-in-prompt"`, `supportsMaxTurns: false`,
-`supportsToolsetDisable: false`, `supportsVideo: false`, `blocksEventLoop: true`.
-What each field changes is in
-[Adapters](../reference/adapters.md). Two are easy to get wrong:
+`supportsToolsetDisable: false`, `supportsVideo: false`, `blocksEventLoop: true`,
+`browserTools: false`. What each field changes is in
+[Adapters](../reference/adapters.md). Three are easy to get wrong:
 
 - Declare `blocksEventLoop: false` only if your `run` leaves this process's
   event loop free while the agent browses. It is what enables live request
   interception; a blocking adapter that claims it deadlocks the browser.
+- Declare `browserTools: true` only if your agent can call the runner's checkpoint
+  server at `options.browserTools` (`url`, `token`). Its evidence then comes from
+  there, and `options.captureEvidence()` is not given. A blocking adapter that
+  declares it runs in a child process, where functions in `options` do not arrive.
 - Declare `auth: "self-prelogin"` only if your adapter drives its own persistent
   browser, and export `prelogin({ loginUrl, email, password })` alongside it.
 

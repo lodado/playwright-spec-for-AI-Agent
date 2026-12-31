@@ -23,8 +23,8 @@ rejects `--credentials-in-prompt`. See [Run QA in Browserbase](../how-to/browser
 QA_AI_ADAPTER=aside npx playwright-spec-for-ai-agent judge --page=dashboard
 ```
 
-The value is either a built-in name (`hermes`, `aside`, `exec`, `fixture`) or a
-module specifier — anything starting with `@` or containing `/` or `.`, resolved
+The value is either a built-in name (`hermes`, `claude`, `codex`, `aside`,
+`exec`, `fixture`, `stagehand`) or a module specifier — anything starting with `@` or containing `/` or `.`, resolved
 from the directory the command ran in.
 
 Whichever backend ran is stamped onto the result as
@@ -35,13 +35,15 @@ whenever the backend is swapped.
 
 ## Built-in adapters
 
-| Name      | Runs                              | `auth`                              | `supportsMaxTurns` | `supportsToolsetDisable` | `supportsVideo` | `blocksEventLoop` |
-| --------- | --------------------------------- | ----------------------------------- | ------------------ | ------------------------ | --------------- | ----------------- |
-| `hermes`  | the `hermes-agent` CLI            | `cdp-attach`                        | `true`             | `true`                   | `true`          | `true`            |
-| `aside`   | `aside exec`                      | `self-prelogin`                     | `false`            | `false`                  | `false`         | `true`            |
-| `exec`    | the CLI named by `QA_AGENT_CMD`   | `credentials-in-prompt`<sup>1</sup> | `false`            | `false`                  | `false`<sup>1</sup> | `true`        |
-| `fixture` | nothing — canned JSON, no network | `credentials-in-prompt`             | `false`            | `false`                  | `false`         | `true`            |
-| `stagehand` | optional Stagehand SDK worker | `cdp-attach` | `true` | `true` | `true` | `false` |
+| Name      | Runs                              | `auth`                              | `supportsMaxTurns` | `supportsToolsetDisable` | `supportsVideo` | `blocksEventLoop` | `browserTools` |
+| --------- | --------------------------------- | ----------------------------------- | ------------------ | ------------------------ | --------------- | ----------------- | -------------- |
+| `hermes`  | the `hermes-agent` CLI            | `cdp-attach`                        | `true`             | `true`                   | `true`          | `true`            | `true`         |
+| `claude`  | Claude Code (`claude -p`)         | `cdp-attach`                        | `false`            | `true`                   | `true`          | `false`           | `true`         |
+| `codex`   | Codex (`codex exec`)              | `cdp-attach`                        | `false`            | `false`                  | `true`          | `false`           | `true`         |
+| `aside`   | `aside exec`                      | `self-prelogin`                     | `false`            | `false`                  | `false`         | `true`            | `false`        |
+| `exec`    | the CLI named by `QA_AGENT_CMD`   | `credentials-in-prompt`<sup>1</sup> | `false`            | `false`                  | `false`<sup>1</sup> | `true`        | `false`<sup>1</sup> |
+| `fixture` | nothing — canned JSON, no network | `credentials-in-prompt`             | `false`            | `false`                  | `false`         | `true`            | `false`        |
+| `stagehand` | optional Stagehand SDK worker | `cdp-attach` | `true` | `true` | `true` | `false` | `false` |
 
 Stagehand is opt-in: see [Run QA with Stagehand](../how-to/stagehand.md).
 It requires the optional `@browserbasehq/stagehand@3.7.3` package and an explicit
@@ -49,13 +51,14 @@ It requires the optional `@browserbasehq/stagehand@3.7.3` package and an explici
 model API usage is billed separately. It uses an async worker; the pipeline calls
 `runAgentAsync()` and keeps existing synchronous adapters compatible.
 
-<sup>1</sup> `QA_AGENT_AUTH=cdp-attach` sets both `auth` and `supportsVideo` on
-the `exec` adapter. Set it only when the CLI's browser tools honour
-`BROWSER_CDP_URL`.
+<sup>1</sup> `QA_AGENT_AUTH=cdp-attach` sets `auth`, `supportsVideo`, and
+`browserTools` on the `exec` adapter. Set it only when the CLI's browser tools
+honour `BROWSER_CDP_URL`.
 
 Hermes, Aside, and exec spawn their CLI with `spawnSync`. Fixture returns JSON
 in-process and spawns no CLI. All four inherit `blocksEventLoop: true` as a
-conservative descriptor default.
+conservative descriptor default. Claude, Codex, and Stagehand leave the runner's
+event loop free.
 
 ### `hermes`
 
@@ -78,6 +81,63 @@ the system temp directory, copies only `auth.json`, `config.yaml`, `.env`, and
 `SOUL.md` from the real `~/.hermes`, and deletes it when the process exits. The
 `memory` toolset is disabled on every run, in both modes, so nothing learned in
 one QA run reaches the next.
+
+### `claude` and `codex`
+
+Run a CLI you are already signed in to: Claude Code (`claude -p`) or Codex
+(`codex exec`). Setup is in
+[Run an adapter](../how-to/run-an-adapter.md#claude-and-codex).
+
+| Variable              | Default                      | Effect                                                             |
+| --------------------- | ---------------------------- | ------------------------------------------------------------------ |
+| `QA_CLAUDE_MODEL`     | `sonnet`                     | Passed as `--model`.                                               |
+| `QA_CODEX_MODEL`      | Codex's own default          | Passed as `-m`.                                                    |
+| `QA_AGENT_TIMEOUT_MS` | `600000`                     | Wall-clock bound on one AI session.                                |
+
+Both need `agent-browser` on `PATH` for the `judge` stage. The agent works only
+in the runner's browser, so `--credentials-in-prompt` is refused, and a page
+that needs a login needs the `login` command first.
+
+A staging page can contain text that tries to give the agent orders. What a
+session can reach is therefore fixed before it starts:
+
+| Limit         | `claude`                                                              | `codex`                                                                                     |
+| ------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Commands      | Three scripts of this package: `qa-browser.mjs`, `qa-checkpoint.mjs`, and `qa-upload-fixture.mjs`. Everything else is refused. | Any command, inside Codex's sandbox. |
+| Files         | None: no file tool is on.                                             | Reads the system files, `node`, `agent-browser`, and this package's `scripts/`. The home folder and the project stay closed. Writes only to a throwaway folder. |
+| Network       | Only through the browser command.                                     | None. Only the runner's own socket folder is open.                                          |
+| Browser       | Looking, moving, and acting on the page. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
+| Your settings | Not loaded: no personal or project settings, plugins, hooks, or MCP servers. | Not loaded (`--ignore-user-config`).                                                  |
+| Environment   | An allow-list. The other variables of your shell are not passed on, and a command that would put a variable or your home folder's path into the page is refused. | The same allow-list. Codex's shell can read what is on it. |
+
+`abstract-ai` and `review` get no browser. Claude gets no tools at all there,
+and Codex gets a sandbox that reads only the system files.
+
+Codex ignores a setting it does not know, and its network limit needs a feature
+that Codex marks as experimental. The runner therefore tries the sandbox before
+each browser session, without a model call, and refuses to run (exit 3) when it
+does not hold. `doctor` makes the same check:
+
+| Message starts with                                         | Meaning                                                        |
+| ----------------------------------------------------------- | -------------------------------------------------------------- |
+| `node or agent-browser cannot start in Codex's sandbox`     | They are installed in a folder that the sandbox keeps closed.  |
+| `commands codex runs can read your home folder`             | This Codex has no permission profiles.                         |
+| `commands codex runs can reach the network`                 | This Codex has no network proxy.                               |
+| `commands codex runs cannot reach the runner's browser`     | This is Linux: see the limits below.                           |
+| `Codex's sandbox could not be checked`                      | This Codex has no `codex sandbox`.                             |
+
+Known limits:
+
+- `codex` judges on macOS only. According to its documentation, Codex's Linux
+  sandbox closes the Unix sockets that the browser command needs, so a Linux
+  machine, most CI runners included, gets a refusal. Use `claude` there.
+  `spec-doc` and `review` need no browser and are not affected.
+- Checked on macOS with Claude Code and Codex 0.180. Linux, Windows, and
+  Browserbase are not verified.
+- The temporary folder's path must be short, because macOS limits a socket's
+  path to about 100 characters. The run says so and asks for another `TMPDIR`.
+- A run that is killed with SIGKILL cannot clean up. Its browser helper ends by
+  itself once it was idle for `QA_AGENT_TIMEOUT_MS`.
 
 ### `aside`
 
@@ -228,6 +288,7 @@ Callers branch on what a backend declares, never on its name.
   supportsToolsetDisable: boolean,
   supportsVideo: boolean,
   blocksEventLoop: boolean,
+  browserTools: boolean,
 }
 ```
 
@@ -239,15 +300,23 @@ Any field a backend omits falls back to the default below.
 | `supportsMaxTurns`       | boolean               | `false`                   | `judge`: `false` passes `maxTurns: null` and skips the computed turn budget entirely.           |
 | `supportsToolsetDisable` | boolean               | `false`                   | Nothing. Descriptive only — the `hermes` adapter disables its own toolsets without reading it.  |
 | `supportsVideo`          | boolean               | `false`                   | `doctor`, to print `video=…`. Recording itself is gated by `QA_RECORD_VIDEO` plus a runner-launched browser, not by this field. |
-| `blocksEventLoop`        | boolean               | `true`                    | Local `judge`: only `false` enables live interception; blocking adapters use post-run HAR checks when HAR is available. Browserbase uses process isolation, not these guards. |
+| `blocksEventLoop`        | boolean               | `true`                    | Local `judge`: `false` runs the adapter in this process with the live request guards on. |
+| `browserTools`           | boolean               | `false`                   | `judge`: `true`, together with `auth: "cdp-attach"`, gives the agent the runner's checkpoint and upload tools, and runs a blocking adapter in a child process so that the live request guards work. |
 
-For the local provider, `blocksEventLoop` is the load-bearing one. A `spawnSync` adapter freezes this
-process for the whole agent run, so a Playwright `context.route` handler could
-never be serviced and the browser would stall waiting for it. Origin pinning and
-mutation blocking are therefore live only under `blocksEventLoop: false`;
-blocking adapters get those two checks from recorded HAR after the run, when HAR
-is available. Post-run inspection detects violations but cannot prevent them.
-See [Violation floors](../explanation/how-verdicts-are-decided.md#violation-floors).
+For the local provider, `blocksEventLoop` and `browserTools` decide who watches
+the requests. A `spawnSync` adapter freezes its process for the whole agent run,
+so a Playwright `context.route` handler in that process could never be serviced
+and the browser would stall waiting for it.
+
+| Adapter                                               | Where it runs   | Request guards                                    |
+| ----------------------------------------------------- | --------------- | ------------------------------------------------- |
+| `claude`, `codex`, `stagehand` (`blocksEventLoop: false`) | This process    | Live: a forbidden request is stopped.             |
+| `hermes`, `exec` with `cdp-attach` (`browserTools: true`) | A child process | Live.                                             |
+| Any other blocking `cdp-attach` adapter               | This process    | After the run, from the recorded HAR: a forbidden request is found, not stopped. |
+
+An adapter that drives its own browser (`self-prelogin`) or signs in by itself
+(`credentials-in-prompt`) has neither. See
+[Violation floors](../explanation/how-verdicts-are-decided.md#violation-floors).
 
 Browserbase runs the agent in an isolated process, keeping the owning CDP
 connection responsive even when the adapter blocks. It does not enable local
@@ -270,21 +339,22 @@ whose effective auth mode is not `cdp-attach`. Full setup for each local path is
 Read the resolved descriptor with `doctor`:
 
 ```
-PASS  adapter   hermes (auth=cdp-attach maxTurns=true video=true blocksEventLoop=true)
+PASS  adapter   codex (auth=cdp-attach maxTurns=false video=true blocksEventLoop=false)
 ```
 
 ## Timeouts
 
 Every CLI adapter is bounded by wall clock. The default is 600000 ms (10
-minutes) for all three. A timeout surfaces as an environment error naming the
-variable to raise.
+minutes). `judge` starts one AI session per test, and the bound is for one
+session. A timeout surfaces as an environment error naming the variable to
+raise.
 
-| Adapter   | Variable                | Default  |
-| --------- | ----------------------- | -------- |
-| `hermes`  | `HERMES_QA_TIMEOUT_MS`  | `600000` |
-| `aside`   | `ASIDE_QA_TIMEOUT_MS`   | `600000` |
-| `exec`    | `QA_AGENT_TIMEOUT_MS`   | `600000` |
-| `fixture` | none                    | —        |
+| Adapter                   | Variable                | Default  |
+| ------------------------- | ----------------------- | -------- |
+| `hermes`                  | `HERMES_QA_TIMEOUT_MS`  | `600000` |
+| `claude`, `codex`, `exec` | `QA_AGENT_TIMEOUT_MS`   | `600000` |
+| `aside`                   | `ASIDE_QA_TIMEOUT_MS`   | `600000` |
+| `fixture`                 | none                    | —        |
 
 ## Errors
 
@@ -294,6 +364,9 @@ variable to raise.
 | `QA_AI_ADAPTER module "…" was never loaded: call prepareAdapter() first.` | 2 | `runAgent` called without `await prepareAdapter()`. |
 | `Hermes model is not configured. …`                             | 3    | No `HERMES_INFERENCE_MODEL` and no model in `config.yaml`.  |
 | `QA_AI_ADAPTER=exec needs QA_AGENT_CMD (the agent CLI to run).`  | 3    | `exec` selected with no command.                            |
+| `The claude adapter works only in the runner's browser, and this run has none.` | 3 | `--credentials-in-prompt` was given, or the login profile is missing. The same for `codex`. |
+| `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
+| `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
 | `<Adapter> timed out after <n>ms.`                              | 3    | Wall-clock bound hit.                                       |
 | `<Adapter> did not return valid JSON (required: …).`            | 4    | The CLI ran but its output is unusable.                     |
@@ -305,10 +378,11 @@ in [Troubleshooting](../troubleshooting.md).
 
 - One module-specifier adapter per process. `prepareAdapter()` caches it, and
   changing `QA_AI_ADAPTER` mid-process re-imports.
-- `runAgent` is synchronous, so `run` must return parsed JSON, not a Promise.
+- `runAgent` is synchronous. An adapter whose `run` returns a Promise works
+  through `runAgentAsync`, which every pipeline stage uses.
 - `supportsToolsetDisable` is declared but unread; do not rely on it to change
   behaviour.
-- `aside` ignores `maxTurns` entirely.
+- `aside`, `claude`, and `codex` ignore `maxTurns` entirely.
 
 ## Related pages
 

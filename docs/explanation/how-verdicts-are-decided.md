@@ -1,6 +1,6 @@
 # How a verdict is decided
 
-Last updated: 2026-09-23
+Last updated: 2027-01-01
 
 This page is for someone reading a judgment that says something other than what
 the agent claimed, and wanting to know which rule intervened and why. It
@@ -36,6 +36,24 @@ green checks can turn an agent's `manual_review` into a `pass`. Every note a
 floor produces is appended to the judgment's `summary` after
 `Verdict floor applied — `, so a downgraded verdict always carries the reason
 that downgraded it.
+
+## One session per test
+
+Each test of a page is judged in an AI session and a browser of its own. An
+agent that gets one test cannot carry an impression from one check to the next,
+or tire halfway through a long plan. The price is a sign-in and a page load per
+test.
+
+The run's verdict is the worst of its sessions. A pass of one session never
+makes up for another, and a session can cite only the captures it took itself.
+When a session breaks — the CLI times out, or its answer cannot be read — it is
+tried again in a fresh browser. When it stays broken, the run ends without a
+verdict (exit 3 or 4): a page that was judged halfway was not judged.
+
+A test for another account, or one whose precondition is not on the page, is
+`skip` with `skipReason: "not-applicable"`. Such a session does not count against
+the run, as long as at least one other test was judged, and as long as the skip
+cites a capture of the page. Without evidence it is an ordinary skip.
 
 ## Per-check floors
 
@@ -87,9 +105,9 @@ its captures have been removed also flags its missing evidence.
 This checks evidence provenance, not whether the evidence proves the claim.
 A screenshot reference can point to the wrong part of the page, and a matching
 quote can describe the wrong element. Each manifest entry now links a stable
-check ID to its evidence paths within a run. Hermes, and an exec CLI attached
-with `cdp-attach`, can use `qa_checkpoint` to bind intermediate captures to that check before a dialog closes or the page
-changes; another check cannot reuse those artifacts to satisfy its evidence
+check ID to its evidence paths within a run. Hermes, Claude, Codex, and an exec
+CLI attached with `cdp-attach` can use `qa_checkpoint` to bind intermediate
+captures to that check before a dialog closes or the page changes; another check cannot reuse those artifacts to satisfy its evidence
 requirement. Local in-process module adapters can request intermediate captures
 through [`options.captureEvidence()`](../how-to/add-an-adapter.md#capture-an-intermediate-browser-state).
 A missing capture still requires `manual_review` when the final state cannot
@@ -108,7 +126,11 @@ agent that cannot classify its own failure *is* the defect, and guessing
 **Nothing executed is not green.** A run whose checks are all `skip` — after a
 failed login, for example — floors at `manual_review`. This is the same
 principle as pytest's exit code 5 or Playwright's "no tests found": zero
-executed checks is not a pass.
+executed checks is not a pass. A plan without a test is treated the same way.
+
+**No sentences, no pass.** A test whose block in the spec document still holds
+the placeholder text ends as `manual_review`, whatever the agent reports: there
+was nothing to judge the page by.
 
 ## The coverage floor
 
@@ -206,20 +228,25 @@ A plan is read-only unless it contains a test with `liveRunPolicy`
 `executable-interaction` or `judgment-interaction-no-confirm`.
 
 How violations are detected depends on the adapter, and the two paths are not
-equivalent. With `blocksEventLoop: false` the browser layer intercepts live and
-*aborts* off-origin main-frame navigations and, on a read-only plan, every
-non-GET/HEAD request. With a blocking adapter — all four built-ins — no route
-handler can run while `spawnSync` holds the event loop, so the same two checks
-are applied to the recorded HAR after the run: off-origin `document` requests,
-and non-GET/HEAD requests to an allowed origin. The reasoning behind that split
-is in [the pipeline explanation](./pipeline.md#the-adapter-seam).
+equivalent. For `hermes`, `claude`, `codex`, `stagehand`, and `exec` with
+`cdp-attach`, the browser layer intercepts live and *aborts* off-origin
+main-frame navigations and, on a read-only plan, every non-GET/HEAD request. For
+any other adapter that works in the runner's browser, no route handler can run
+while `spawnSync` holds the event loop, so the same two checks are applied to the
+recorded HAR after the run: off-origin `document` requests, and non-GET/HEAD
+requests to an allowed origin. The reasoning behind that split is in
+[the pipeline explanation](./pipeline.md#the-adapter-seam).
 
-Two consequences follow. Mutation analysis is skipped entirely when no
+A violation counts for the whole run, also when it happened in a session that
+then failed and was tried again: the write may have reached staging all the same.
+
+Two consequences follow. Post-run mutation analysis is skipped entirely when no
 `allowedOrigins` are configured — there is nothing to compare a request against,
-and guessing would be worse than declining. And an attached browser records no
-HAR at all, so a blocking adapter on `--cdp-url` has no post-run mutation
-analysis; the run records a `capture-unavailable` violation so the gap is
-visible rather than implied. See
+and guessing would be worse than declining. And an attached browser (`--cdp-url`)
+records no HAR at all, so there the live guards are the only thing that sees a
+forbidden request; the run records a `capture-unavailable` violation so the gap
+is visible rather than implied. The live guards cover every tab of an attached
+browser while the run is connected, so use a browser that is for QA only. See
 [the authentication how-to](../how-to/authentication.md) for what each session
 path gives up.
 

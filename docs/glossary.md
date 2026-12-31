@@ -14,7 +14,8 @@ See [How a verdict is decided](./explanation/how-verdicts-are-decided.md).
 ## adapter
 
 The agent backend a stage calls, selected with `QA_AI_ADAPTER`. Built-ins are
-`hermes`, `aside`, `exec`, and `fixture`; any module exporting
+`hermes`, `claude`, `codex`, `aside`, `exec`, `fixture`, and `stagehand`; any
+module exporting
 `run(query, maxTurns, options)` also qualifies. Every adapter exposes the same
 one-function seam, so `abstract-ai`, `judge`, and `review` never know which
 backend ran.
@@ -33,14 +34,15 @@ See [Configuration reference](./reference/configuration.md).
 A browser the operator started and signed into, which `judge` borrows over CDP
 via `--cdp-url=` or `QA_BROWSER_CDP_URL`. It is the path for identity providers
 that refuse automation-controlled browsers. An attached browser records a trace,
-screenshots, and aria snapshots, but no HAR and no video.
+screenshots, and aria snapshots, but no HAR and no video. The request guards
+cover all of its tabs while a run is connected, so keep one for QA only.
 See [Authenticate a judge run](./how-to/authentication.md).
 
 ## capability descriptor
 
-The five-field object an adapter declares — `auth`, `supportsMaxTurns`,
-`supportsToolsetDisable`, `supportsVideo`, `blocksEventLoop` — that the harness
-branches on instead of on the adapter's name.
+The six-field object an adapter declares — `auth`, `supportsMaxTurns`,
+`supportsToolsetDisable`, `supportsVideo`, `blocksEventLoop`, `browserTools` —
+that the harness branches on instead of on the adapter's name.
 See [Adapters reference](./reference/adapters.md#capability-descriptor).
 
 ## cause
@@ -85,13 +87,6 @@ downstream command reads: status, cause, summary, checks, coverage, and runner
 evidence for one run of one page.
 See [Artifacts reference](./reference/artifacts.md#the-judgment).
 
-## live plan
-
-`{slug}-qa-spec-live.md`, the Given/When/Then checklist `abstract-ai` writes from
-the parsed spec and `judge` hands to the agent. It states what should be
-observable on staging, not how to click.
-See [Pipeline](./explanation/pipeline.md).
-
 ## live policy
 
 The `@qa-live-policy` annotation on a test, which tells the judge how far it may
@@ -109,7 +104,8 @@ See [Configuration reference](./reference/configuration.md).
 
 ## planned check
 
-One block of the live plan the agent was asked to answer. `coverage.planned`
+One block of the spec document that this run asks an agent about, in an AI
+session of its own. `coverage.planned`
 counts one entry per block, duplicates included — the same title is legitimately
 planned once per scenario.
 See [How a verdict is decided](./explanation/how-verdicts-are-decided.md#the-coverage-floor).
@@ -168,14 +164,22 @@ See [Authenticate a judge run](./how-to/authentication.md).
 ## spec artifact
 
 `{slug}-qa-spec.json`, the machine-readable form of the annotated Playwright
-specs that `spec` parses. Nothing after `spec` reads your test code.
+specs that `spec` parses.
 See [Pipeline](./explanation/pipeline.md).
+
+## spec document
+
+`{page}.qa-spec.md`, one file per page next to its Playwright tests, with one
+Given/When/Then/Never block per test. `spec-doc` drafts it, you correct and
+commit it, and `judge` judges against it and nothing else. It states what should
+be observable on staging, not how to click.
+See [Artifacts reference](./reference/artifacts.md#the-spec-document).
 
 ## spec hash
 
 The `sha256:` digest of the spec artifact, stamped onto everything derived from
-it. `judge` refuses a plan generated from a different spec revision, and
-`review` refuses a judgment whose hash disagrees with the plan's.
+it. `judge` refuses a spec document that does not match the tests, and `review`
+refuses a judgment whose hash disagrees with the plan's.
 See [How a verdict is decided](./explanation/pipeline.md#the-provenance-chain).
 
 ## storage state

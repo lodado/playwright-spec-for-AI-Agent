@@ -79,13 +79,17 @@ and exits `3`.
 
 ### A stage refuses its input as stale
 
-Between `abstract-ai` and `judge` (exit 2):
+Between the spec document and `judge` (exit 2):
 
 ```
-judge input is stale: it was generated from a different abstract-ai revision.
-  expected sha256:…
-  actual   sha256:…
+The spec document e2e/pricing/pricing.qa-spec.md does not match the tests:
+  - "shows the monthly price" (changed since its block was written)
+  - "shows the yearly discount" (has no block)
 ```
+
+Run `spec-doc --page=<slug>`, review the change, and judge again. When it stops
+at a block you edited, see
+[what an update does](./reference/cli.md#spec-doc).
 
 Between `judge` and `review` (exit 2):
 
@@ -518,7 +522,7 @@ shape-correct `manual_review`, never a green verdict.
 ```
 Unknown QA_AI_ADAPTER: "hemres".
 
-Built-in adapters: hermes, aside, exec, fixture. For a third-party backend, set QA_AI_ADAPTER to a module specifier — a path ("./qa-adapters/my-agent.mjs") or a package ("@acme/qa-adapter") — exporting `run(query, maxTurns, options)` and optionally `capabilities`, `prelogin`, and `resolveModel`.
+Built-in adapters: hermes, claude, codex, aside, exec, fixture, stagehand. For a third-party backend, set QA_AI_ADAPTER to a module specifier — a path ("./qa-adapters/my-agent.mjs") or a package ("@acme/qa-adapter") — exporting `run(query, maxTurns, options)` and optionally `capabilities`, `prelogin`, and `resolveModel`.
 ```
 
 **What it means.** The value is neither a built-in name nor a module specifier.

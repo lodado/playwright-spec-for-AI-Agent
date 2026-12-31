@@ -219,14 +219,17 @@ the label, is [Close the loop](./close-the-loop.md).
 
 ## Skip work that provably did not change
 
-Two `nightly` stages are skipped when their inputs are unchanged. Both are cost
-optimisations; both can be forced.
+`nightly` skips two stages when it can. Both can be forced.
 
-- **`abstract-ai`** is skipped when the live plan's stamped `sourceHash` equals
-  the hash of the spec `spec` just wrote. `--force-abstract` regenerates it.
+- **`abstract-ai`** is skipped when the page has a spec document. Commit that
+  document: a page without one gets a fresh draft in every CI run, which nobody
+  reviewed and which may be phrased differently each time. When the tests
+  changed, `judge` exits 2 and names them. Run `spec-doc` locally, review the
+  change, and commit it. `--force-abstract` updates it in the run instead.
 - **`judge` and `review`** are skipped when `staging.versionUrl` reports a build
-  id that already produced a `pass` with this exact spec hash. `--force-judge`
-  re-judges. An unreachable or non-OK version endpoint judges anyway.
+  id that already produced a `pass` with these exact tests and this exact spec
+  document. `--force-judge` re-judges. An unreachable or non-OK version endpoint
+  judges anyway, and a build whose judge broke is judged again.
 
 `--review-on=` controls the review stage: `fail` (default) runs it only when the
 verdict is not `pass` or some check is failing; `always` and `never` are the
