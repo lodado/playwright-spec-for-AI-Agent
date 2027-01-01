@@ -57,8 +57,8 @@ confirm a fact that code can look up.
 
 **6. A verdict only goes down.** Nothing turns a doubt into a pass. The code lowers
 a pass without evidence, a second AI session doubts every pass and every test that
-was left out, and where two readings of a title lead to different results, a person
-decides.
+was left out, and a person decides where two readings of a title lead to different
+results, or where the page does not tell whether a missing thing should be there.
 
 **7. A pass holds for its situation.** "Green" means: green for this account, with
 the data it had. Every report about a page therefore starts with the account, and

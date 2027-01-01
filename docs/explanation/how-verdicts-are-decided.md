@@ -80,8 +80,8 @@ the page shows about it, and only then decides:
 | `pass` | A user gets what the title promises. Other wording, numbers, dates, names, order, or layout do not matter, unless the title is about them, as in "newest first". A difference in wording goes into `note`. |
 | `fail` | A user does not get it: the information or control is missing, is broken (`NaN`, `undefined`, empty, an error in its place), or contradicts what the page shows elsewhere. A 404 is a `fail`, and so is an error that the test's own step leads to. |
 | `skip`, `skipReason: "blocked"` | The content was never reached: a login form, access denied, a network or server error, loading that does not end. |
-| `skip`, `skipReason: "not-applicable"` | The test's precondition does not hold for this account or its data. |
-| `manual_review` | Two readings of the title lead to different results. |
+| `skip`, `skipReason: "not-applicable"` | The test's precondition does not hold for this account or its data, and the page shows that. |
+| `manual_review` | Two readings of the title lead to different results, or the promise is not kept and nothing on the page shows whether the precondition holds. |
 
 `Then` and `Never` in the spec document explain the title. Where the title leaves
 open what a user gets, as in "shows the details of the invoice", they say which
@@ -119,6 +119,12 @@ account, or for data this account does not have. It is then `skip` with
 long as at least one other test was judged, and as long as the skip cites a capture
 of the page. Without evidence it is an ordinary skip. A control that is missing
 although the precondition holds is a `fail`, never a reason for a skip.
+
+Nor does the missing thing itself show that the precondition does not hold. Take a
+test that says "the page shows the cover its owner uploaded", and a page with the
+default cover. Either nobody uploaded one, or the cover got lost, and both look the
+same. So the judge looks for a place that tells, such as the page's settings. When
+there is none, the test is `manual_review`, and a person looks at it.
 
 ## Per-check floors
 

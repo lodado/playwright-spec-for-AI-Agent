@@ -833,6 +833,11 @@ describe("judge prompt", () => {
   it("to be: a control that is gone is a defect, never a reason to leave its test out", () => {
     expect(ruleFor('`skip` with `"skipReason": "not-applicable"`')).toContain("A control that is missing although the Given holds is a `fail`");
   });
+
+  it("to be: a thing that is gone says nothing about the Given, and a person decides when nothing else does", () => {
+    expect(ruleFor('`skip` with `"skipReason": "not-applicable"`')).toContain("That the thing the test is about is missing, or that a default stands in its place, shows nothing about the Given");
+    expect(ruleFor("`manual_review`")).toContain("nothing on the page shows whether the Given holds");
+  });
 });
 
 // Oracle refactor-entry-flows O1/O21/O24: where staging credentials may appear

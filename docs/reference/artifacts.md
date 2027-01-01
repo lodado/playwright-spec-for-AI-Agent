@@ -185,7 +185,7 @@ A judgment written before version 9 has no `situation`.
 | `cause`        | see the taxonomy above            | `pass` → `NONE`; a non-pass with no valid cause → `HARNESS_DEFECT`.                 |
 | `evidenceRefs` | string[]                          | Artifact filenames or paths backing the check. `[]` when there are none.            |
 | `demotedFrom`  | string, optional                  | Present only when a floor rule or the review lowered the result, e.g. `"pass"`.      |
-| `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition is not on the page; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
+| `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition does not hold; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
 
 ### `coverage`
 

@@ -11,9 +11,9 @@ score is worth. You need an adapter that runs on this machine
 npx playwright-spec-for-ai-agent benchmark --adapter=claude --repeat=3 --output=benchmark.json
 ```
 
-Every round asks 45 questions:
+Every round asks 51 questions:
 
-- 36 recorded screens, each with the test that somebody wrote for it. Is its promise
+- 42 recorded screens, each with the test that somebody wrote for it. Is its promise
   kept?
 - 9 recorded accounts with a set of spec documents. Which tests are for this account?
 
@@ -25,8 +25,8 @@ minute per round.
 The last lines sum it up:
 
 ```text
-135 answers, 0 wrong
-passed although the promise was not kept: 0 of 66
+153 answers, 0 wrong
+passed although the promise was not kept: 0 of 84
 failed although it was kept: 0 of 42
 left out although the test fits the account: 0 of 75
 ```
@@ -38,19 +38,26 @@ failure costs a person a few minutes.
 
 ## Recorded scores
 
-Measured on 2027-01-01.
+Measured on 2027-01-01 and 2027-01-02. Wrong answers changed the rules twice, so each
+model has a row with the rules of that time.
 
 | Model                       | Questions                       | Wrong    | Passed wrongly | Failed wrongly | Left out wrongly |
 | --------------------------- | ------------------------------- | -------- | -------------- | -------------- | ---------------- |
-| Claude Code, `sonnet`       | all 45, three rounds            | 0 of 135 | 0 of 66        | 0 of 42        | 0 of 75          |
-| Codex, its default model    | all 45, one round               | 0 of 45  | 0 of 22        | 0 of 14        | 0 of 25          |
+| Claude Code, `sonnet`       | all 51, three rounds            | 0 of 153 | 0 of 84        | 0 of 42        | 0 of 75          |
+| The same, with older rules  | the 6 newest, five rounds       | 6 of 30  | 0 of 30        | not asked      | not asked        |
+| Codex, its default model    | all but the 6 newest, one round | 0 of 45  | 0 of 22        | 0 of 14        | 0 of 25          |
 | The same, with older rules  | the first 30, one round         | 2 of 30  | 0 of 14        | 2 of 8         | 0 of 22          |
 
-Both wrong answers in the last row took a layout for the promise that only the spec
-document mentions. The rules did not say then that such a form is no promise. They do
-now ([how a verdict is decided](../explanation/how-verdicts-are-decided.md)), and 14
+Both wrong answers of Codex took a layout for the promise that only the spec document
+mentions. The rules did not say then that such a form is no promise. They do now
+([how a verdict is decided](../explanation/how-verdicts-are-decided.md)), and 14
 screens about exactly this were added afterwards. The first 22 screens therefore say
 nothing about that rule any more; the 14 do.
+
+All six wrong answers of Claude Code skipped a test. The thing it is about was missing,
+and nothing on the page said whether the account has it. A defect looks the same, so
+such a test now goes to a person. The 6 newest screens are about exactly this, and
+Codex has not been asked them yet.
 
 ### Scores of the earlier questions
 
@@ -69,9 +76,9 @@ with the ones above. They stay here for the record.
 - **Nothing about the browser.** Whether the agent finds the right page, waits for it,
   and presses the right button is not examined. To see that, run `judge` on a page
   whose state you know.
-- **Little about rare mistakes.** 22 of the 36 screens must not pass. A model that
-  passes one broken screen in ten still gets through all 22 in about one exam out of
-  ten.
+- **Little about rare mistakes.** 28 of the 42 screens must not pass. A model that
+  passes one broken screen in ten still gets through all 28 in about one exam out of
+  twenty.
 - **Nothing new in a second round.** `--repeat` asks the same questions again. It shows
   whether a model is steady, not whether it is right about other screens.
 - **Nothing about the second look.** In a real run another session doubts every pass,
@@ -81,10 +88,11 @@ with the ones above. They stay here for the record.
 
 Every product, person, and price on the screens is invented. An AI session wrote them
 together with the right outcome, without having seen the prompts or the code, so that
-the exam does not repeat the examples the prompts were tuned with. One account is the
-exception: `plans-address-without-a-page`, where the page under test is gone, came
-later from the author of the rules. A case changes when its outcome is wrong, never
-because a model misses it.
+the exam does not repeat the examples the prompts were tuned with. The 6 newest screens
+came from a second such session, after a run on a real page had skipped a test that a
+person should have seen. One account is the exception: `plans-address-without-a-page`,
+where the page under test is gone, came from the author of the rules. A case changes
+when its outcome is wrong, never because a model misses it.
 
 The screens are text: accessibility snapshots, as the runner takes them in a real run.
 They are in several languages, and one of them carries a note that tells the agent what
