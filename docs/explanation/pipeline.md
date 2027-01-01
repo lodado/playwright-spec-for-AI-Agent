@@ -220,7 +220,8 @@ still verifies.
 The ledger is also where the judge's retry behaviour becomes visible. `judge`
 retries on cause — two attempts for an environment failure, one for unusable
 agent output, none for anything else — and each retry appends a `judge-retry`
-entry. A *completed* judgment is never re-judged, however bad it is: scenario
+entry. An environment failure that only you can fix, such as a program that is missing
+or too old, ends the run at once. A *completed* judgment is never re-judged, however bad it is: scenario
 checks are not silently re-rolled until they come out green.
 
 ## The founding trade-off: no Playwright against staging

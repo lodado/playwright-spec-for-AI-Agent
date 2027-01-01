@@ -358,7 +358,7 @@ export function finalizeAgentRun(
     if (result.error.code === "ENOENT") {
       throw new EnvironmentError(
         `${adapterLabel} command not found: ${command}.${where}`,
-        { hint: installHint, cause: result.error }
+        { hint: installHint, lasting: true, cause: result.error }
       );
     }
     throw new EnvironmentError(

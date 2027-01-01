@@ -224,9 +224,8 @@ an `agent-browser` process behind. It stays for setups that already use it.
 
 **Prerequisite:** an authenticated `codex` CLI and
 [`agent-browser`](https://github.com/vercel-labs/agent-browser) 0.44.0 or newer on
-`PATH`. Nothing checks that version here, so check it yourself
-(`agent-browser --version`): an older one can report a press as done that never
-reached the control. Instead of an MCP server, Codex drives the runner's browser with
+`PATH`. An older one can report a press as done that never reached the control, so the
+wrapper stops and says how to update it. Instead of an MCP server, Codex drives the runner's browser with
 shell commands: `agent-browser connect <cdp-url>`, `snapshot -i`, `click @e3`.
 
 **Configure:**

@@ -289,8 +289,9 @@ export function applyReview(judgment, { doubts, ...review }) {
 
 /**
  * Bounded retries with cause routing. A flapping login or an unparseable answer
- * is worth one more attempt; scenario checks are never silently re-judged, so a
- * completed judgment is returned as-is however bad it is.
+ * is worth one more attempt, a program that is not installed is not. Scenario
+ * checks are never silently re-judged, so a completed judgment is returned as-is
+ * however bad it is.
  *
  * `attempt` runs one judge attempt; `onRetry` receives the judge-retry entry
  * (attempt number, reason, error) for the shell to append to the ledger.
@@ -314,7 +315,7 @@ export async function executeWithRetries(attempt, { onRetry }) {
             : null;
       // On exhaustion the last real failure is what propagates — never a
       // synthesised "final attempt" verdict.
-      if (!kind || isInterrupted(error) || budget[kind] <= 0) throw error;
+      if (!kind || error.lasting || isInterrupted(error) || budget[kind] <= 0) throw error;
       budget[kind] -= 1;
       onRetry({ attempt: number, reason: kind, error: error.message });
     }

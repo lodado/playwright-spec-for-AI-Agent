@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -159,16 +159,45 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
   });
 
   it.each([
-    ["is not installed", { [cli]: null }, 3, "command not found", /sign in with/],
-    ["gives an answer that is not JSON", { [cli]: "not json" }, 4, "did not return valid JSON", /./],
-    ["fails", { [cli]: "crash" }, 3, "failed (exit 7): boom", /^$/],
-  ])("to be the right exit code when the CLI %s", async (_case, endings, exitCode, message, hint) => {
+    ["is not installed", { [cli]: null }, { exitCode: 3, lasting: true }, "command not found", /sign in with/],
+    ["gives an answer that is not JSON", { [cli]: "not json" }, { exitCode: 4, lasting: false }, "did not return valid JSON", /./],
+    ["fails", { [cli]: "crash" }, { exitCode: 3, lasting: false }, "failed (exit 7): boom", /^$/],
+  ])("to be the right exit code, and worth another attempt or not, when the CLI %s", async (_case, endings, outcome, message, hint) => {
     use(cli, endings);
     const paths = { hermesRawOutput: join(fake.env.TMPDIR, "..", "raw.txt") };
 
     const error = await runAgentAsync("q", null, { paths }).then(() => null, (cause: unknown) => cause);
 
-    expect(error).toMatchObject({ exitCode, message: expect.stringContaining(message), hint: expect.stringMatching(hint) });
+    expect(error).toMatchObject({ ...outcome, message: expect.stringContaining(message), hint: expect.stringMatching(hint) });
+  });
+});
+
+describe("the example that has Codex drive agent-browser under the exec adapter", () => {
+  function run(agentBrowserVersion: string, env: Record<string, string>) {
+    fake = installFakeClis({ agentBrowserVersion });
+    installed.push(fake);
+    const wrapper = resolve(scripts, "../examples/exec-codex-agent-browser.sh");
+    return spawnSync("bash", [wrapper], { input: "q", encoding: "utf8", env: { ...fake.env, HOME: fake.env.TMPDIR, ...env } });
+  }
+
+  it("to be an update hint, no model call, and nothing left, with an agent-browser that can miss a control", () => {
+    const { status, stderr } = run("agent-browser 0.43.0", { BROWSER_CDP_URL: CDP });
+
+    expect(status).toBe(1);
+    expect(stderr).toContain("agent-browser 0.43.0 is too old");
+    expect(stderr).toContain("npm install -g agent-browser@latest");
+    expect(fake.wasCalled("codex")).toBe(false);
+    expect(fake.leftovers().folders).toEqual([]);
+  });
+
+  it("to be a model call with the first good one", () => {
+    run("agent-browser 0.44.0", { BROWSER_CDP_URL: CDP });
+
+    expect(fake.call("codex").stdin).toContain("BROWSER ACCESS");
+  });
+
+  it("to ask for no agent-browser at all in a stage without a browser", () => {
+    expect(run("agent-browser 0.43.0", {}).stderr).not.toContain("agent-browser");
   });
 });
 
@@ -373,7 +402,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
     use("claude", { agentBrowser: null });
 
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: "agent-browser command not found.", hint: expect.stringContaining("npm install -g agent-browser"),
+      exitCode: 3, message: "agent-browser command not found.", hint: expect.stringContaining("npm install -g agent-browser"), lasting: true,
     });
 
     expect(fake.wasCalled("claude")).toBe(false);
@@ -381,12 +410,13 @@ describe("a CLI run as something that leaves nothing behind", () => {
 
   it.each([
     ["the last one that misses a control on the window's edge", "agent-browser 0.43.0", "agent-browser 0.43.0 is too old"],
+    ["one from before the first good release", "agent-browser 0.44.0-beta.1", "agent-browser 0.44.0-beta.1 is too old"],
     ["one that does not say its version", "hello", "does not say its version"],
   ])("to be an update hint, and no model call, with %s", async (_case, agentBrowserVersion, message) => {
     use("claude", { agentBrowserVersion });
 
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("npm install -g agent-browser@latest"),
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("npm install -g agent-browser@latest"), lasting: true,
     });
 
     expect(fake.wasCalled("claude")).toBe(false);
@@ -394,7 +424,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
   });
 
   // Compared as text, 0.100.0 comes before 0.44.0.
-  it.each(["agent-browser 0.44.0", "agent-browser 0.100.0", "agent-browser 1.0.0"])("to be a run with %s", async (agentBrowserVersion) => {
+  it.each(["agent-browser 0.44.0", "agent-browser 0.45.0-beta.1", "agent-browser 0.100.0", "agent-browser 1.0.0"])("to be a run with %s", async (agentBrowserVersion) => {
     use("claude", { agentBrowserVersion });
 
     expect(await runAgentAsync("q", null, BROWSE)).toMatchObject({ status: "pass" });
@@ -406,7 +436,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
     mkdirSync(long);
     vi.stubEnv("TMPDIR", long);
 
-    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("TMPDIR") });
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("TMPDIR"), lasting: true });
 
     expect(readdirSync(long)).toEqual([]);
   });

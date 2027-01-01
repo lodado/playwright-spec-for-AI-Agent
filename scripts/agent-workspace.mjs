@@ -63,8 +63,10 @@ const OLDEST_AGENT_BROWSER = "0.44.0";
  * @returns {{ message: string, hint: string } | null}
  */
 export function agentBrowserProblem(printed) {
-  const version = printed.match(/\d+\.\d+\.\d+/)?.[0];
-  if (version && version.localeCompare(OLDEST_AGENT_BROWSER, "en", { numeric: true }) >= 0) return null;
+  const [version, release, preview] = printed.match(/(\d+\.\d+\.\d+)(-[\w.]+)?/) ?? [];
+  const age = release?.localeCompare(OLDEST_AGENT_BROWSER, "en", { numeric: true });
+  // 0.44.0-beta.1 is from before 0.44.0.
+  if (age > 0 || (age === 0 && !preview)) return null;
   return {
     message: version
       ? `agent-browser ${version} is too old: it can report a press as done that never reached the control.`
@@ -135,6 +137,7 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
   if (join(temp, "qa-agent-XXXXXX/ab/tools.sock").length > MAX_SOCKET_PATH) {
     throw new EnvironmentError(`The temp folder's path is too long for a socket: ${temp}`, {
       hint: "Set TMPDIR to a folder with a shorter path.",
+      lasting: true,
     });
   }
   const root = mkdtempSync(join(temp, "qa-agent-"));
@@ -177,10 +180,10 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
     async attachBrowser(cdpUrl, run) {
       const installed = await run("agent-browser", ["--version"], { timeoutMs: ATTACH_TIMEOUT_MS });
       if (installed.error?.code === "ENOENT") {
-        throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT });
+        throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT, lasting: true });
       }
       const problem = agentBrowserProblem(installed.stdout);
-      if (problem) throw new EnvironmentError(problem.message, { hint: problem.hint });
+      if (problem) throw new EnvironmentError(problem.message, { hint: problem.hint, lasting: true });
 
       allowActions(["launch", ...PAGE_ACTIONS]);
       const { status, error, stderr, stdout } = await run("agent-browser", ["get", "url"], {
