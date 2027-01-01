@@ -18,7 +18,7 @@ const ENV_FILE_PREFIX = "--env-file=";
 const COMMANDS = {
   "spec-doc": {
     script: "run-qa-spec-doc.mjs",
-    summary: "Write or update the page's spec document (spec + abstract-ai)",
+    summary: "Write or update the page's spec documents (spec + abstract-ai)",
     flags: [
       "--page",
       "--spec-dir",
@@ -47,7 +47,7 @@ const COMMANDS = {
   },
   "abstract-ai": {
     script: "run-hermes-spec-abstractor.mjs",
-    summary: "Agent writes the spec document's new and changed blocks",
+    summary: "Agent writes the spec documents' new and changed blocks",
     flags: [
       "--page",
       "--spec-dir",
@@ -97,6 +97,8 @@ const COMMANDS = {
       "--expected-subscription-status",
       "--expected-account-state",
       "--account-notes",
+      "--state",
+      "--reuse-pass",
       "--output-dir",
       "--config",
       "--project-root",
@@ -213,19 +215,21 @@ const FLAG_HELP = {
     "--credentials-in-prompt",
     "Legacy: embed credentials in the agent prompt instead of the login session",
   ],
-  "--expected-plan": ["--expected-plan=<plan>", "Account plan the scenarios assume"],
+  "--expected-plan": ["--expected-plan=<plan>", "Accepted, but without effect: the run reads the account itself"],
   "--expected-account-state": [
     "--expected-account-state=<state>",
-    "Account state the scenarios assume (legacy alias: --expected-subscription-status=)",
+    "Exit 3 when the account is no longer in this @qa-scenario state",
   ],
   "--expected-subscription-status": [
     "--expected-subscription-status=<status>",
-    "ACTIVE | INACTIVE | CANCEL_PENDING",
+    "Legacy alias of --expected-account-state=",
   ],
-  "--account-notes": ["--account-notes=<text>", "Free-text note forwarded to the agent prompt"],
+  "--account-notes": ["--account-notes=<text>", "Accepted, but without effect: no prompt has it"],
+  "--state": ["--state=<scenario id>", "Judge the tests of this account state instead of reading the account"],
+  "--reuse-pass": ["--reuse-pass", "Keep the last pass if it covers every test that fits the account; nightly sets it on an unchanged build"],
   "--with-slack": ["--with-slack", "Post to Slack on fail/manual_review"],
   "--with-issues": ["--with-issues", "File/close a GitHub issue per page that needs action"],
-  "--skip-abstract-ai": ["--skip-abstract-ai", "Never write a spec document, even when the page has none"],
+  "--skip-abstract-ai": ["--skip-abstract-ai", "Never write spec documents, even when the page has none"],
   "--skip-review": ["--skip-review", "Stop after judge; do not run the review pass"],
   "--non-interactive": ["--non-interactive", "Skip prompts (CI); --yes and -y are aliases"],
   "--channel": ["--channel=<name>", "Log in with real Chrome/Edge instead of bundled Chromium"],
@@ -246,9 +250,9 @@ const FLAG_HELP = {
   "--notify": ["--notify=<mode>", "failures (default) | always | never"],
   "--pages": ["--pages=<a,b>", "Run these pages instead of one --page"],
   "--all": ["--all", "Run every page in the config's `pages` block"],
-  "--review-on": ["--review-on=<mode>", "fail (default) | always | never — when to run the review stage"],
-  "--force-abstract": ["--force-abstract", "Update the page's spec document before judging"],
-  "--force-judge": ["--force-judge", "Judge even when the deploy and spec are unchanged"],
+  "--review-on": ["--review-on=<mode>", "always (default) | fail | never — when to run the review stage"],
+  "--force-abstract": ["--force-abstract", "Update the page's spec documents before judging"],
+  "--force-judge": ["--force-judge", "New verdict even when staging runs the build of the last one"],
   "--strict-config": ["--strict-config", "Turn config warnings into errors (env: QA_STRICT_CONFIG=1)"],
 };
 

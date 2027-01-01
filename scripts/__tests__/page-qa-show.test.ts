@@ -7,6 +7,7 @@ import {
   resetProjectConfigForTests,
 } from "../hermes-qa-project-config.mjs";
 import { buildShowReport, renderShowReport } from "../page-qa-show.mjs";
+import { BASIC_ACCOUNT_LINES, BASIC_SITUATION } from "./situation-fixture.mjs";
 
 let root = "";
 let qaDir = "";
@@ -75,6 +76,8 @@ async function useProject() {
 function writeArtifact(name: string, body: unknown) {
   writeFileSync(join(qaDir, name), `${JSON.stringify(body, null, 2)}\n`);
 }
+
+const escapeForRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 beforeEach(async () => {
   resetProjectConfigForTests();
@@ -164,6 +167,42 @@ describe("renderShowReport", () => {
     expect(text).toContain("2/3 planned checks addressed.");
     expect(text).toContain("- opens the plan details panel");
     expect(text).toContain("MISSING tracePath");
+  });
+
+  it("prints the account, every test that was left out and why, and what was stopped while it was read", () => {
+    writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, situation: BASIC_SITUATION });
+    const report = buildShowReport("demo");
+    const text = renderShowReport(report);
+
+    for (const [label, line] of BASIC_ACCOUNT_LINES) expect(text).toMatch(new RegExp(`^ {2}${label}: +${escapeForRegExp(line)}$`, "m"));
+    expect(text).toContain("    - shows the contract (enterprise.md) — plan: Basic");
+    expect(text).toContain("    - blocked-mutation POST /api/stats");
+    expect(report.situation).toMatchObject({ account: "plan: Basic", leftOut: [{ item: "shows the contract" }] });
+    expect(JSON.stringify(report)).not.toContain("someone@example.com");
+  });
+
+  it("tells how a check was read, where it is from, and that it was a pass before somebody doubted it", () => {
+    const doubted = {
+      checkId: "chk_b", document: "basic", item: "shows an account health score", result: "manual_review", demotedFrom: "pass",
+      detail: "The review doubts this pass.", promise: "The user sees a score.", note: 'The heading says "Health".',
+    };
+    const notApplicable = { item: "opens the plan details panel", result: "skip", skipReason: "not-applicable", detail: "no such plan" };
+    writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, checks: [doubted, notApplicable] });
+    const report = buildShowReport("demo");
+
+    expect(report.checks).toMatchObject([doubted, notApplicable]);
+    expect(renderShowReport(report)).toMatch(/^ {2}manual_review \(was pass\) +shows an account health score/m);
+  });
+
+  it("names the answers without a second look, and shows no review of an earlier run", () => {
+    const review = { overallReview: "approved", summary: "Fine.", criteria: [], unchecked: ["shows the plan name"], reviewedRunId: JUDGMENT.runId };
+    writeArtifact("demo-hermes-judgment.json", JUDGMENT);
+
+    writeArtifact("demo-hermes-judge-review.json", review);
+    expect(renderShowReport(buildShowReport("demo"))).toContain("  No second look at:\n    - shows the plan name");
+
+    writeArtifact("demo-hermes-judge-review.json", { ...review, reviewedRunId: "run-of-yesterday" });
+    expect(renderShowReport(buildShowReport("demo"))).toContain("Review:\n  not run.");
   });
 
   it("shows a quarantine banner with its reason when the run is marked invalid", () => {

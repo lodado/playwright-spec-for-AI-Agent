@@ -37,11 +37,13 @@ npx playwright-spec-for-ai-agent login --page=dashboard
 npx playwright-spec-for-ai-agent judge --page=dashboard
 ```
 
-For a multi-state spec, if you have independently confirmed the signed-in account
-state, pass its exact scenario ID (for example `--state=INACTIVE`). The local
-state-discovery phase currently precedes the runner's CDP session; if discovery
-cannot attach, the harness falls back to judging every scenario. An observed
-state override avoids that extra work; never guess a state to manufacture a pass.
+When some spec documents count only for certain accounts, the run reads the account
+first. Stagehand gets all documents in the prompt and cannot ask the runner for a
+capture, so only the page that session ends on proves anything. What that page does
+not show leaves no test out: such tests are judged, and end as not applicable when
+they do not fit. That costs time, not correctness. If you know the account's state,
+`--state=INACTIVE` (a scenario ID) saves the session and the extra tests. Never guess
+a state to manufacture a pass.
 
 You can also use an existing project-configured `storageState`, or explicitly
 attach to a dedicated signed-in QA browser using `--cdp-url=http://127.0.0.1:9222`.

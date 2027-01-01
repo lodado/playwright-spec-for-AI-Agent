@@ -21,12 +21,15 @@ then walks the same pipeline against a page of your own.
 | [how-to/ci.md](./how-to/ci.md)                          | How do I run this unattended, and what does each exit code mean?         |
 | [how-to/close-the-loop.md](./how-to/close-the-loop.md)  | How do I turn failing verdicts into issues an agent can work on?        |
 | [how-to/add-an-adapter.md](./how-to/add-an-adapter.md)  | How do I point the pipeline at an agent backend that is not bundled?     |
+| [how-to/stagehand.md](./how-to/stagehand.md)            | How do I run the optional Stagehand adapter?                             |
+| [how-to/benchmark.md](./how-to/benchmark.md)            | How often does my model judge a screen correctly?                        |
 | [troubleshooting.md](./troubleshooting.md)              | This command printed an error — what do I do about it?                   |
 
 ## Explanation
 
 | Document                                                                          | Answers                                                              |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| [explanation/live-qa.md](./explanation/live-qa.md)                                | What does a live run judge that my CI tests do not?                  |
 | [explanation/pipeline.md](./explanation/pipeline.md)                              | What does each stage do, and why is the work split this way?         |
 | [explanation/how-verdicts-are-decided.md](./explanation/how-verdicts-are-decided.md) | Why did this run come out `manual_review` instead of `pass`?      |
 
@@ -34,7 +37,7 @@ then walks the same pipeline against a page of your own.
 
 | Document                                                        | Answers                                                             |
 | --------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [reference/cli.md](./reference/cli.md)                          | What are the fourteen commands and every flag they take?              |
+| [reference/cli.md](./reference/cli.md)                          | What are the sixteen commands and every flag they take?             |
 | [reference/configuration.md](./reference/configuration.md)      | What config keys and environment variables exist, and which wins?   |
 | [reference/annotations.md](./reference/annotations.md)          | Which `@qa-*` annotations does `spec` read, and what does each mean?|
 | [reference/adapters.md](./reference/adapters.md)                | What can each adapter do, and what is the adapter contract?         |

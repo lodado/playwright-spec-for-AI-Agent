@@ -7,6 +7,7 @@ import {
   applyStagingAccountDefaults,
   applyStagingUrlDefaults,
   defineConfig,
+  getAccountPath,
   getAllowedOrigins,
   getGithubIssueConfig,
   getHooks,
@@ -472,6 +473,27 @@ describe("expectedAccountState", () => {
         expect(search.expectedAccountState).toBe("INACTIVE");
       },
     );
+  });
+});
+
+describe("getAccountPath", () => {
+  it("to be the page's own path, else the one for every page, and a key the config knows", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withConfig(
+      `export default { staging: { accountPath: "/account" }, pages: { billing: { accountPath: "/settings/plan" } } };\n`,
+      () => {
+        expect(getAccountPath("billing")).toBe("/settings/plan");
+        expect(getAccountPath("search")).toBe("/account");
+      },
+    );
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("to be null when nobody named one", async () => {
+    await withConfig(`export default {};\n`, () => {
+      expect(getAccountPath("search")).toBeNull();
+    });
   });
 });
 

@@ -7,18 +7,57 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Answers a judge session, and also a state detection. */
-const ANSWER = { status: "pass", summary: "looked at the page", state: "TRIAL", confidence: "high", evidence: "Plan: Trial, 7 days left" };
+const CHECKPOINT_TOOL = JSON.stringify(new URL("../qa-checkpoint.mjs", import.meta.url).href);
+
+/**
+ * Does the task of a session on a page that says "Plan: Trial": it opens the
+ * page in the runner's browser, has it captured, and answers what its prompt
+ * asks for. Runs inside the fake CLI, so it can use nothing from this file.
+ */
+async function doTheTask({ prompt, cdp, tools }) {
+  const { requestBrowserTool } = await import(tools);
+  const url = prompt.match(/^Target URL: (\S+)$/m)[1];
+  await fetch(`${cdp}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
+  /** The page has to load first. */
+  const capture = async checkId => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        return (await requestBrowserTool({ action: "capture", checkId, url })).evidenceRefs;
+      } catch (error) {
+        if (tries === 50) throw error;
+        await new Promise(retry => { setTimeout(retry, 100); });
+      }
+    }
+  };
+
+  if (!prompt.includes("qa_read_document")) {
+    const [{ checkId, item }] = JSON.parse(prompt.match(/^\[\{"checkId":.*\]$/m)[0]);
+    const evidenceRefs = await capture(checkId);
+    const check = { checkId, item, promise: "The plan is shown.", detail: 'The page shows "Plan: Trial".', result: "pass", confidence: "high", cause: "NONE", evidenceRefs };
+    return { status: "pass", cause: "NONE", summary: "looked at the page", checks: [check], evidence: [] };
+  }
+  await capture("situation");
+  const documents = [...prompt.matchAll(/^- (\S+) \(\d+ tests?\): (.*)$/gm)]
+    .map(([, name, readWhen]) => ({ name, opened: /trial/i.test(readWhen), fact: "plan" }));
+  const tests = [];
+  for (const { name } of documents.filter(({ opened }) => opened)) {
+    const { text } = await requestBrowserTool({ action: "read", document: name });
+    tests.push(...[...text.matchAll(/^### (T\d+) /gm)].map(([, id]) => ({ id, applies: "yes" })));
+  }
+  return { page: "ok", saw: "a plan", facts: [{ name: "plan", value: "Trial", quotes: ["Plan: Trial"] }], documents, tests };
+}
 
 /** How a fake AI CLI ends. */
 const ENDINGS = {
-  answer: `print(JSON.stringify(${JSON.stringify(ANSWER)}));`,
+  answer: `print(JSON.stringify({ status: "pass", summary: "looked at the page" }));`,
+  work: `(${doTheTask})({ prompt: stdin, cdp: JSON.parse(readFileSync(browserRecord, "utf8")).cdp, tools: ${CHECKPOINT_TOOL} })
+    .then(answer => print(JSON.stringify(answer)), error => { process.stderr.write(error.stack); process.exit(7); });`,
   "not json": `print("I could not decide.");`,
   crash: `process.stderr.write("boom"); process.exit(7);`,
   hang: `setInterval(() => {}, 1000);`,
   "hang and ignore SIGTERM": `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`,
   "take a checkpoint": `
-    import(${JSON.stringify(new URL("../qa-checkpoint.mjs", import.meta.url).href)})
+    import(${CHECKPOINT_TOOL})
       .then(tool => tool.requestCheckpoint({ checkId: "chk_1", url: "http://page/" }))
       .then(taken => print(JSON.stringify({ status: "pass", summary: taken.evidenceRefs.join() })));`,
 };
@@ -44,6 +83,7 @@ function cliSource({ name, dir, ending, sandbox }) {
   return `#!${process.execPath}
 if (process.argv[2] === "sandbox") ${Array.isArray(sandbox) ? sandboxSource(sandbox) : `process.exit(${sandbox});`}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const browserRecord = ${JSON.stringify(join(dir, "agent-browser.json"))};
 const print = text => process.stdout.write(${name === "claude" ? `JSON.stringify({ type: "result", result: text })` : "text"});
 let stdin = "";
 process.stdin.on("data", chunk => { stdin += chunk; }).on("end", () => {

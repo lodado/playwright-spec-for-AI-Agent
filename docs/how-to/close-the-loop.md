@@ -4,7 +4,7 @@ This page is for someone who already gets nightly verdicts and wants the
 unsettled ones to become work items a coding agent can pick up — without letting
 anything mark its own homework. You will end with a nightly that files one issue
 per failing page, an agent that proposes a fix on it, and a loop that closes the
-issue only when staging is re-judged and passes.
+issue only when staging is re-judged and every test the issue reports passes.
 
 For what each command does on its own, see [the CLI reference](../reference/cli.md).
 For running unattended in the first place, start at [CI](./ci.md).
@@ -13,7 +13,7 @@ For running unattended in the first place, start at [CI](./ci.md).
 
 ```text
 nightly --all --with-issues
-  ├─ page passes  → an open issue is commented on and closed
+  ├─ page passes  → an open issue is closed, once all of its tests passed
   └─ page unsettled → an issue is filed or updated, labelled qa:verdict
                         ↓
               your coding agent, triggered by the label
@@ -54,11 +54,11 @@ npx playwright-spec-for-ai-agent issues --page=dashboard --dry-run
 ```
 
 `--dry-run` prints the title, the routing markers, and the full body without
-calling the GitHub API. Check that each unsettled check shows its frozen
-Given/When/Then, its spec file, and the reviewer's flags. If the contract is
-missing for a check, the document says so rather than inventing one — that is
-usually a sign that the page's spec document has no sentences for that test. Run
-`spec-doc` and judge again.
+calling the GitHub API. Check that it names the account the verdict is about, and
+that each unsettled check shows its frozen Given/When/Then, its spec file, and the
+reviewer's doubts. If the contract is missing for a check, the document says so
+rather than inventing one — that is usually a sign that the page's spec documents
+have no sentences for that test. Run `spec-doc` and judge again.
 
 ## 3. Give the workflow permission to file
 
@@ -159,7 +159,11 @@ Two rules keep the loop honest, and both are your responsibility:
 | Same checks fail again | No comment. Silence means "nothing new", so a comment always means something changed. |
 | A different check fails | The body is rewritten and a comment names the change. |
 | A previously fixed check breaks again | The original issue reopens, keeping the history of what was tried. |
-| The page passes | A closing comment cites the run id, and the issue closes. |
+| Every test in the issue passes | A closing comment cites the run id and the account it was judged on, and the issue closes. |
+| The page passes, but on an account the tests in the issue are not for | The issue stays open, and the log names the tests this run did not settle. |
+| Something else fails, but the run did not get to a test in the issue | The body is rewritten. What it said about that test stays under `## Earlier report — <title>`. |
+| The review broke, or does not stand behind the run | The passes of that run settle nothing, so the issue stays open. Checks that failed are filed as usual. A review that only took other answers back, or misses evidence for a test that did not pass, does not hold the rest back. |
+| The run left the site under test, or something tried to write on a read-only plan | The same: nobody knows what its passes are worth. |
 | The judge never ran (quarantine, `HARNESS_DEFECT`) | Nothing is filed — that is ops work. Use `--include-harness` if your team wants it tracked as issues too. |
 | A check flips between runs | Filed with `qa:flaky` so the reader knows it may not reproduce. |
 

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -46,9 +47,24 @@ type FakePageOptions = {
 };
 
 function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath, url = "https://staging.test/" }: FakePageOptions) {
+  const events = new EventEmitter();
+  let current = url;
+  let isClosed = false;
   return {
-    url: () => url,
-    async goto() {},
+    url: () => current,
+    on: (event: string, listener: (frame: unknown) => void) => events.on(event, listener),
+    /** What Playwright reports once a frame shows the address, wherever a server sent it. */
+    arriveAt(address: string, { mainFrame = true } = {}) {
+      if (mainFrame) current = address;
+      events.emit("framenavigated", { url: () => address, parentFrame: () => (mainFrame ? null : {}) });
+    },
+    async goto(address: string) {
+      current = address;
+    },
+    async close() {
+      isClosed = true;
+    },
+    isClosed: () => isClosed,
     async screenshot({ path }: { path: string }) {
       if (screenshotError) throw screenshotError;
       writeFileSync(path, "png");
@@ -70,9 +86,18 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     cookiesAdded: any[][];
     addCookiesError?: Error;
     routeError?: Error;
-  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [] };
+    openTab?: (page: ReturnType<typeof fakePage>) => void;
+    openedTabs: Array<ReturnType<typeof fakePage>>;
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [] };
   const context = {
-    pages: () => pages,
+    pages: () => [...pages, ...calls.openedTabs].filter(page => !page.isClosed()),
+    on(event: string, listener: (page: ReturnType<typeof fakePage>) => void) {
+      if (event !== "page") return;
+      calls.openTab = page => {
+        calls.openedTabs.push(page);
+        listener(page);
+      };
+    },
     tracing: {
       async start() {},
       async stop({ path }: { path: string }) {
@@ -292,6 +317,74 @@ describe("runner-owned evidence", () => {
     expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
   });
 
+  // Every test attaches anew, and captures every tab of the site.
+  describe("in the operator's browser when a session ends", () => {
+    function operatorBrowser(...tabs: Array<ReturnType<typeof fakePage>>) {
+      const { calls, chromium } = fakeChromium(...tabs);
+      const attach = () =>
+        connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"], blockMutations: true });
+      return { calls, attach, addresses: () => tabs.concat(calls.openedTabs).filter(tab => !tab.isClosed()).map(tab => tab.url()) };
+    }
+
+    it("leaves the operator's tabs, none of them on another site, and none that the session opened", async () => {
+      const [account, help] = [fakePage({}), fakePage({ url: "https://staging.test/help" })];
+      const { calls, attach, addresses } = operatorBrowser(account, help);
+      const session = await attach();
+      calls.openTab!(fakePage({ url: "https://staging.test/receipt" }));
+      calls.openTab!(fakePage({ url: "https://pay.example.net/session" }));
+      account.arriveAt("https://login.example.net/");
+
+      await session.close();
+
+      expect(addresses()).toEqual(["about:blank", "https://staging.test/help"]);
+      await expect(attach()).resolves.toMatchObject({ attached: true });
+    });
+
+    it("leaves one tab when the agent closed the operator's, because Chrome quits with its last one", async () => {
+      const account = fakePage({});
+      const { calls, attach, addresses } = operatorBrowser(account);
+      const session = await attach();
+      calls.openTab!(fakePage({ url: "https://pay.example.net/session" }));
+      calls.openTab!(fakePage({ url: "https://staging.test/receipt" }));
+      await account.close();
+
+      await session.close();
+
+      expect(addresses()).toEqual(["about:blank"]);
+    });
+
+    it("holds nothing against the test that a page sends while it is left, and says what did not work", async () => {
+      const [account, stuck] = [fakePage({}), fakePage({ url: "https://staging.test/receipt" })];
+      const { calls, attach } = operatorBrowser(account);
+      const session = await attach();
+      calls.openTab!(stuck);
+      account.arriveAt("https://login.example.net/");
+      account.goto = () => calls.routeHandler!(fakeRoute("https://login.example.net/beacon", "POST", { navigation: false }));
+      stuck.close = async () => { throw new Error("no answer"); };
+
+      expect((await session.close()).violations).toEqual([
+        { kind: "off-origin-redirect", detail: "https://login.example.net/" },
+        { kind: "session-close-failed", detail: "tab: no answer" },
+      ]);
+      expect(calls.disconnected).toBe(1);
+    });
+
+    it("keeps a login code out of what it says about a tab that it could not empty", async () => {
+      const account = fakePage({});
+      const { attach } = operatorBrowser(account);
+      const session = await attach();
+      account.arriveAt("https://login.example.net/");
+      account.goto = async () => {
+        throw new Error('Navigation to "about:blank" is interrupted by another navigation to "https://login.example.net/callback?code=SECRET"');
+      };
+
+      expect((await session.close()).violations).toContainEqual({
+        kind: "session-close-failed",
+        detail: 'tab: Navigation to "about:blank" is interrupted by another navigation to "https://login.example.net"',
+      });
+    });
+  });
+
   it("captures the site under test only, not a tab an agent opened with text of its own", async () => {
     const root = makeRoot();
     ensurePrivateProfileDir(root);
@@ -308,7 +401,8 @@ describe("runner-owned evidence", () => {
 
   it("refuses the operator's browser while a tab shows another site, and names the site only", async () => {
     const { calls, chromium } = fakeChromium(
-      fakePage({}), fakePage({ url: "chrome://newtab/" }), fakePage({ url: "https://mail.example.net/inbox?user=me" }),
+      fakePage({}), fakePage({ url: "chrome://newtab/" }), fakePage({ url: "chrome-error://chromewebdata/" }),
+      fakePage({ url: "https://mail.example.net/inbox?user=me" }),
     );
 
     await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] }))
@@ -506,6 +600,42 @@ describe("runner-owned evidence", () => {
     expect(session.evidence.violations).toEqual([
       { kind: "off-origin-navigation", detail: "https://evil.example.net/steal" },
     ]);
+  });
+
+  // Playwright hands a route the first request only. Where the server sends the browser from there
+  // is seen when the page has arrived, and an expired login ends on a foreign page this way too.
+  it("records where a redirect took a tab, which no route sees, and calls it nothing that was stopped", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const [first, second] = [fakePage({}), fakePage({})];
+    const { calls, chromium } = fakeChromium(first);
+    const session = await launchAuthenticatedBrowser({ root, chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] });
+    calls.openTab!(second);
+
+    first.arriveAt("https://staging.test/account");
+    first.arriveAt("https://login.example.net/authorize?state=one-time");
+    first.arriveAt("https://ads.example.net/frame", { mainFrame: false });
+    first.arriveAt("chrome-error://chromewebdata/");
+    second.arriveAt("https://help.example.net/plans");
+    // Chromium announces a tab that a link opened only once it has arrived.
+    calls.openTab!(fakePage({ url: "https://shop.example.net/cart?id=7" }));
+
+    expect(session.evidence.violations).toEqual([
+      { kind: "off-origin-redirect", detail: "https://login.example.net/authorize" },
+      { kind: "off-origin-redirect", detail: "https://help.example.net/plans" },
+      { kind: "off-origin-redirect", detail: "https://shop.example.net/cart" },
+    ]);
+  });
+
+  it("has no foreign address when no origin is the site's", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const page = fakePage({});
+    const session = await launchAuthenticatedBrowser({ root, chromiumFactory: fakeChromium(page).chromium, blockMutations: true });
+
+    page.arriveAt("https://anywhere.example.net/");
+
+    expect(session.evidence.violations).toEqual([]);
   });
 
   it("blocks mutating requests when blockMutations is set", async () => {

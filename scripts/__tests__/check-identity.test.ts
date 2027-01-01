@@ -251,9 +251,11 @@ describe("stable check identity", () => {
         { item: "shows score", suggestedResult: "pass" },
       ],
     }, { checks: [checks[0], { ...checks[1], result: "fail" }], runnerEvidence });
-    expect(review.recommendations).toEqual([expect.objectContaining({
+    // The one that is left speaks against a pass, so it is a doubt.
+    expect(review.doubts).toEqual([expect.objectContaining({
       checkId: "active/score", item: "shows score", currentResult: "pass",
     })]);
+    expect(review.recommendations).toEqual([]);
     expect(review.warnings).toHaveLength(2);
   });
 });

@@ -25,16 +25,14 @@ const HEADING_LINE = /^#{1,6}\s+(.+?)\s*$/;
  * section header read as a test nobody planned.
  */
 const TEST_BLOCK_LINE = /^###\s+(.+?)\s*$/;
-const SECTION_LINE = /^(given|when|then|never)\b\s*[:\-—]?\s*(.*)$/i;
+const SECTION_LINE = /^(given|when|then|never)\s*:\s*(.*)$/i;
+const BARE_SECTION_LINE = /^(given|when|then|never)\b\s*[-—]?\s*(.*)$/i;
 const MUTATIONS_ZERO = /mutations\s*:\s*0/i;
 const SECTIONS = ["given", "when", "then", "never"];
 
-/** Bullets and emphasis are the model's formatting, not the content. */
-function stripMarkup(line) {
-  return line
-    .replace(/^\s*[-*+]\s+/, "")
-    .replace(/[*`_]/g, "")
-    .trim();
+/** What a text says: bullets, emphasis, escapes and line breaks are the doing of a model or a formatter. */
+export function plainText(text) {
+  return text.replace(/^\s*[-*+]\s+/gm, "").replace(/[\\*`_]/g, "").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -87,15 +85,39 @@ function splitBlocks(livePlan) {
   return blocks;
 }
 
+/**
+ * What tells the section that a line starts, for the lines of one test. A wrapped
+ * sentence may go on with "when …". So once a section has its colon, one without
+ * only counts with a capital letter, and when no line has the same word with a colon.
+ */
+function createSectionMatcher(lines) {
+  const withColon = new Set(lines.flatMap(line => SECTION_LINE.exec(plainText(line))?.[1].toLowerCase() ?? []));
+  return text => {
+    const bare = BARE_SECTION_LINE.exec(text);
+    const goesOn = withColon.size > 0 && (/^[a-z]/.test(text) || withColon.has(bare?.[1].toLowerCase()));
+    return SECTION_LINE.exec(text) ?? (goesOn ? null : bare);
+  };
+}
+
+/** The text with a blank line before every section, because a formatter joins lines that nothing keeps apart. */
+export function separateSections(text) {
+  const lines = text.trim().split(/\r?\n/);
+  const matchSection = createSectionMatcher(lines);
+  return lines
+    .flatMap((line, index) => (index > 0 && lines[index - 1].trim() && matchSection(plainText(line)) ? ["", line] : [line]))
+    .join("\n");
+}
+
 /** Section text spans its own line plus every following non-section line. */
 export function parseSections(lines) {
   const collected = { given: [], when: [], then: [], never: [] };
+  const matchSection = createSectionMatcher(lines);
   let current = null;
 
   for (const raw of lines) {
-    const line = stripMarkup(raw);
+    const line = plainText(raw);
     if (!line) continue;
-    const match = SECTION_LINE.exec(line);
+    const match = matchSection(line);
     if (match) {
       current = match[1].toLowerCase();
       if (match[2].trim()) collected[current].push(match[2].trim());
@@ -130,30 +152,39 @@ export function plannedLiveTests(spec) {
   return planned;
 }
 
+/** Whole words only: INACTIVE does not name ACTIVE. */
+function hasWord(text, word) {
+  return text.split(" ").some(part => part.replace(/^["'([]+|["')\],.:]+$/g, "") === plainText(word));
+}
+
 /**
- * Longest planned title contained in the heading wins; a candidate whose
- * scenario id also appears in the heading beats one that only matches by title.
- * null means invented.
+ * The tests a heading may mean that is not in the form the prompt asks for:
+ * those with the longest title in it, of the scenario it names, if it names one.
+ */
+function findInHeading(words, planned) {
+  const titled = planned
+    .map(test => ({ test, title: plainText(test.title) }))
+    .filter(({ title }) => title && words.includes(title))
+    .toSorted((a, b) => b.title.length - a.title.length);
+  const longest = titled.filter(({ title }) => title.length === titled[0].title.length).map(({ test }) => test);
+  const rest = words.replace(titled[0]?.title ?? "", " ");
+  const namesScenario = ({ scenarioId }) => hasWord(rest, scenarioId);
+  return planned.some(namesScenario) ? longest.filter(namesScenario) : longest;
+}
+
+/**
+ * The planned test a heading stands for, null when it is invented. Several may
+ * fit when two files plan the same title; the first one without a block gets it.
  *
  * `addressed` holds the planned entries themselves, not their titles: the same
- * check ("구독 정보 섹션이 표시된다") is legitimately planned once per account
- * state, so keying on the title rejected a correct plan as a duplicate.
+ * check is legitimately planned once per account state, so keying on the title
+ * rejected a correct plan as a duplicate.
  */
 function matchPlannedTest(heading, planned, addressed) {
-  let best = null;
-  let bestScore = -1;
-  for (const test of planned) {
-    if (!test.title || !heading.includes(test.title)) continue;
-    // Prefer an unclaimed entry, then a scenario-qualified one, then length.
-    const score =
-      (addressed?.has(test) ? 0 : 4) +
-      (test.scenarioId && heading.includes(test.scenarioId) ? 2 : 0);
-    if (score > bestScore || (score === bestScore && test.title.length > best.title.length)) {
-      best = test;
-      bestScore = score;
-    }
-  }
-  return best;
+  const words = plainText(heading);
+  const named = planned.filter(test => words === plainText(`${test.scenarioId} — ${test.title}`));
+  const candidates = named.length > 0 ? named : findInHeading(words, planned);
+  return candidates.find(test => !addressed.has(test)) ?? candidates[0] ?? null;
 }
 
 const PLACEHOLDER_BODY = [
@@ -173,9 +204,30 @@ function rejectPlan(problems) {
       .map(problem => `  - ${problem}`)
       .join("\n")}`,
     {
-      hint: "Re-run `abstract-ai --force`; the raw agent output is next to the artifacts. A plan that invents tests or omits the `Never:` line cannot be falsified, so it is not written.",
+      hint: "Nothing was written. Run `spec-doc` again; the raw agent output is next to the artifacts. A plan that invents tests or omits the `Never:` line cannot be falsified.",
     }
   );
+}
+
+/**
+ * The agent's name and `Read when` line for every document it was asked about.
+ * A document without a line is read `always`: its tests are judged instead of
+ * left out, and the next run asks again.
+ *
+ * @param {Array<{ id: string }>} lines
+ * @param {any} raw parsed agent output (`{ documents: [{ id, name, readWhen }] }`)
+ * @returns {Map<string, { name: string | null, readWhen: string, placeholder?: boolean }>}
+ */
+export function normalizeDocumentHeads(lines, raw) {
+  const answers = Array.isArray(raw?.documents) ? raw.documents : [];
+  return new Map(lines.map(({ id }) => {
+    const answer = answers.find(entry => entry?.id === id);
+    const name = typeof answer?.name === "string" ? answer.name : null;
+    const readWhen = typeof answer?.readWhen === "string"
+      ? answer.readWhen.replace(/\s+/g, " ").trim().replace(/^Read when:\s*/i, "")
+      : "";
+    return [id, readWhen ? { name, readWhen } : { name, readWhen: "always", placeholder: true }];
+  }));
 }
 
 /**

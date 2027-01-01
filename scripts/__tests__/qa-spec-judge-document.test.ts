@@ -258,6 +258,17 @@ describe("buildJudgeBrowseDocument", () => {
     expect(document.match(/^###\s/gm)).toHaveLength(1);
   });
 
+  // What earns which result is said once, in the shared rules. A second version
+  // here told the judge to send every difference to a person.
+  it("says what to trust, and leaves the results to the shared rules", () => {
+    const document = buildJudgeBrowseDocument({ page: "dashboard", planMarkdown: BLOCK, stagingLogin });
+    const authority = document.split("## Authority\n")[1].split("<<<QA-PLAN-DATA:BEGIN>>>\n\n### ")[0];
+
+    expect(authority).toContain("The title says what must hold; staging is the thing under test.");
+    expect(authority).toContain("write a URL that differs from the plan into `note`");
+    expect(authority).not.toMatch(/manual_review|SPEC_GAP/);
+  });
+
   it("wraps the plan in data markers a spec cannot close early", () => {
     const document = buildJudgeBrowseDocument({
       page: "dashboard",

@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { join, parse, relative } from "node:path";
 import { EXIT_USAGE } from "./errors.mjs";
 import {
   getProjectConfig,
@@ -77,11 +77,12 @@ export function resolveSpecDir(page) {
 }
 
 /**
- * The committed spec document. It sits next to the tests it describes, not in
- * the output directory, which holds run artifacts and is usually git-ignored.
+ * The folder of the page's committed spec documents. It sits next to the tests
+ * they describe, not in the output directory, which holds run artifacts and is
+ * usually git-ignored.
  */
-export function resolveSpecDocPath(page) {
-  return join(resolveSpecDir(page), `${pageSlug(page)}.qa-spec.md`);
+export function resolveSpecDocsDir(page) {
+  return join(resolveSpecDir(page), `${pageSlug(page)}.qa-spec`);
 }
 
 export function formatSpecDirLabel(page) {
@@ -139,12 +140,33 @@ export function artifactPaths(page, outputDir = resolveOutputDir(page)) {
     videosDir: join(outputDir, "videos"),
     hermesReviewJson: join(outputDir, `${slug}-hermes-judge-review.json`),
     hermesReviewMd: join(outputDir, `${slug}-hermes-judge-review.md`),
+    hermesReviewPacket: join(outputDir, `${slug}-hermes-judge-review-packet.md`),
     hermesReviewQuery: join(outputDir, `${slug}-hermes-judge-review-query.txt`),
     hermesReviewRawOutput: join(
       outputDir,
       `${slug}-hermes-judge-review-raw-output.txt`
     ),
   };
+}
+
+/** The name of the same file for one of several sessions: `…-query.txt` with `-part2` is `…-query-part2.txt`. */
+export function suffixedPath(path, suffix) {
+  const { dir, name, ext } = parse(path);
+  return join(dir, `${name}${suffix}${ext}`);
+}
+
+/**
+ * Prompts and answers of an earlier run must not read as this run's.
+ *
+ * @param {{ outputDir: string, slug: string }} paths
+ * @param {RegExp} kind what follows the page in the names of the files to remove
+ */
+export function clearSessionFiles({ outputDir, slug }, kind) {
+  for (const file of readdirSync(outputDir)) {
+    if (file.startsWith(slug) && kind.test(file.slice(slug.length))) {
+      rmSync(join(outputDir, file), { force: true });
+    }
+  }
 }
 
 /** @deprecated Use getProjectConfig().root */

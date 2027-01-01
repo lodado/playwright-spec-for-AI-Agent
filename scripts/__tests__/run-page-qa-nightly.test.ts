@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
-import { hashSpecDefinition } from "../spec-hash.mjs";
+import { readLedger } from "../qa-run-ledger.mjs";
 import {
   extractBuildId,
   needsReview,
@@ -11,14 +11,14 @@ import {
   run,
   worstExitCode,
 } from "../run-page-qa-nightly.mjs";
-import { writeCurrentSpecDoc } from "./spec-doc-fixture.mjs";
+import { writeCurrentSpecDocs } from "./spec-doc-fixture.mjs";
+import { ledgerIo } from "./test-node-io.mjs";
 
 const SPEC = {
   scenarios: [
     { scenarioId: "s1", sourceFile: "s1.spec.ts", tests: [{ title: "renders", liveRunPolicy: "executable-readonly" }] },
   ],
 };
-const SPEC_HASH = hashSpecDefinition(SPEC);
 
 let root: string;
 
@@ -36,11 +36,10 @@ function writeSpec(page: string) {
   writeFileSync(join(outputDir(page), `${page}-qa-spec.json`), JSON.stringify(SPEC));
 }
 
-/** @returns the document's hash, as the judgment of a run against it records it */
 function writeSpecDoc(page: string, then: string) {
   const specDir = join(root, "src", "page", page, "__tests__");
   mkdirSync(specDir, { recursive: true });
-  return writeCurrentSpecDoc(join(specDir, `${page}.qa-spec.md`), {
+  writeCurrentSpecDocs(join(specDir, `${page}.qa-spec`), {
     page,
     definition: SPEC,
     body: `Given: the page is open\nWhen: read the badge\n${then}; mutations: 0\nNever: no badge`,
@@ -107,18 +106,18 @@ describe("worstExitCode", () => {
 });
 
 describe("--review-on", () => {
-  it("defaults to fail and rejects an unknown mode", () => {
-    expect(parseReviewOn([])).toBe("fail");
-    expect(parseReviewOn(["--review-on=always"])).toBe("always");
+  it("defaults to always and rejects an unknown mode", () => {
+    expect(parseReviewOn([])).toBe("always");
+    expect(parseReviewOn(["--review-on=fail"])).toBe("fail");
     expect(parseReviewOn(["--skip-review"])).toBe("never");
     expect(() => parseReviewOn(["--review-on=maybe"])).toThrow(/Unknown --review-on/);
   });
 
-  it("needs no review for a clean pass, but does for a failing check", () => {
-    expect(needsReview({ status: "pass", checks: [{ result: "pass" }] })).toBe(false);
-    expect(needsReview({ status: "pass", checks: [{ result: "fail" }] })).toBe(true);
-    expect(needsReview({ status: "manual_review", checks: [] })).toBe(true);
-    expect(needsReview(null)).toBe(true);
+  it("needs no review for a clean pass under fail, but does for a failing check", () => {
+    expect(needsReview({ status: "pass", checks: [{ result: "pass" }] }, "fail")).toBe(false);
+    expect(needsReview({ status: "pass", checks: [{ result: "fail" }] }, "fail")).toBe(true);
+    expect(needsReview({ status: "manual_review", checks: [] }, "fail")).toBe(true);
+    expect(needsReview(null, "fail")).toBe(true);
     expect(needsReview({ status: "pass" }, "always")).toBe(true);
     expect(needsReview({ status: "fail" }, "never")).toBe(false);
   });
@@ -155,24 +154,25 @@ describe("issue filing stage", () => {
 
     expect(code).toBe(3);
   });
+
+  // The run record tells it that the review never finished. It decides by itself
+  // what the passes of that run are worth, also when it runs another day.
+  it.each(["pass", "fail"])("runs after a review that broke too, on a %s", async status => {
+    writeSpec("dashboard");
+    writeJudgment("dashboard", { status, checks: [{ item: "a", result: status }] });
+    const spawned = recorder({ "run-hermes-judge-review.mjs": 4 });
+
+    const code = await run([...ARGS(), "--page=dashboard", "--with-issues"], { spawn: spawned.spawn });
+
+    expect(code).toBe(4);
+    expect(spawned.stages()).toContain("page-qa-issues.mjs");
+  });
 });
 
 describe("review gating", () => {
-  it("skips the review agent when the verdict is a clean pass", async () => {
+  it("doubts a clean pass too, since nobody else looks at it again", async () => {
     writeSpec("dashboard");
     writeJudgment("dashboard", { status: "pass", checks: [{ item: "a", result: "pass" }] });
-    const spawned = recorder();
-
-    const code = await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
-
-    expect(code).toBe(0);
-    expect(spawned.stages()).not.toContain("run-hermes-judge-review.mjs");
-    expect(spawned.stages()).toContain("run-hermes-page-judge.mjs");
-  });
-
-  it("runs the review agent when the verdict failed", async () => {
-    writeSpec("dashboard");
-    writeJudgment("dashboard", { status: "fail", checks: [{ item: "a", result: "fail" }] });
     const spawned = recorder();
 
     await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
@@ -180,14 +180,24 @@ describe("review gating", () => {
     expect(spawned.stages()).toContain("run-hermes-judge-review.mjs");
   });
 
-  it("forces the review agent under --review-on=always", async () => {
+  it("skips the review agent for a clean pass under --review-on=fail", async () => {
     writeSpec("dashboard");
-    writeJudgment("dashboard", { status: "pass", checks: [] });
+    writeJudgment("dashboard", { status: "pass", checks: [{ item: "a", result: "pass" }] });
     const spawned = recorder();
 
-    await run([...ARGS(), "--page=dashboard", "--review-on=always"], {
-      spawn: spawned.spawn,
-    });
+    const code = await run([...ARGS(), "--page=dashboard", "--review-on=fail"], { spawn: spawned.spawn });
+
+    expect(code).toBe(0);
+    expect(spawned.stages()).not.toContain("run-hermes-judge-review.mjs");
+    expect(spawned.stages()).toContain("run-hermes-page-judge.mjs");
+  });
+
+  it("runs the review agent under --review-on=fail when the verdict failed", async () => {
+    writeSpec("dashboard");
+    writeJudgment("dashboard", { status: "fail", checks: [{ item: "a", result: "fail" }] });
+    const spawned = recorder();
+
+    await run([...ARGS(), "--page=dashboard", "--review-on=fail"], { spawn: spawned.spawn });
 
     expect(spawned.stages()).toContain("run-hermes-judge-review.mjs");
   });
@@ -224,7 +234,11 @@ describe("abstract-ai gating", () => {
 
     await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
 
-    expect(spawned.stages()).toEqual(["extract-page-e2e-spec.mjs", "run-hermes-page-judge.mjs"]);
+    expect(spawned.stages()).toEqual([
+      "extract-page-e2e-spec.mjs",
+      "run-hermes-page-judge.mjs",
+      "run-hermes-judge-review.mjs",
+    ]);
   });
 
   it("updates an existing document only under --force-abstract", async () => {
@@ -239,6 +253,7 @@ describe("abstract-ai gating", () => {
       "extract-page-e2e-spec.mjs",
       "run-hermes-spec-abstractor.mjs",
       "run-hermes-page-judge.mjs",
+      "run-hermes-judge-review.mjs",
     ]);
   });
 
@@ -249,7 +264,7 @@ describe("abstract-ai gating", () => {
     await run([...ARGS(), "--page=dashboard"], { spawn: spawned.spawn });
 
     expect(spawned.stages()).toContain("run-hermes-spec-abstractor.mjs");
-    expect(vi.mocked(console.warn).mock.calls.flat().join("\n")).toContain("Nobody has reviewed it");
+    expect(vi.mocked(console.warn).mock.calls.flat().join("\n")).toContain("Nobody has reviewed them");
   });
 
   it("writes no document under --skip-abstract-ai, even for a page that has none", async () => {
@@ -271,10 +286,15 @@ describe("abstract-ai gating", () => {
   });
 });
 
+/**
+ * nightly knows the build, `judge` knows the account. So nightly only says that
+ * staging still runs the build of the last verdict, and `judge` keeps that
+ * verdict or gives a new one.
+ */
 describe("deploy gate", () => {
   type Judge = { exit: number; status?: string };
+  type Review = Judge & { unchecked?: string[] };
   let runs: number;
-  let specDocHash: string;
 
   beforeEach(() => {
     runs = 0;
@@ -283,78 +303,137 @@ describe("deploy gate", () => {
       pages: { dashboard: { targetPath: "/dashboard" } },
     };`);
     writeSpec("dashboard");
-    specDocHash = writeSpecDoc("dashboard", "Then: the badge says Pro");
+    writeSpecDoc("dashboard", "Then: the badge says Pro");
   });
 
   const versionFetch = (buildId: string): typeof fetch => async () => new Response(JSON.stringify({ buildId }));
 
+  function writeVerdict(status: string) {
+    writeJudgment("dashboard", { runId: `run-${runs}`, status, checks: [] });
+  }
+
   /** What `judge` leaves behind, whoever started it. */
   function judgeOnce(status: string) {
     runs += 1;
-    writeJudgment("dashboard", { runId: `run-${runs}`, status, checks: [], specHash: SPEC_HASH, specDocHash });
+    writeVerdict(status);
   }
 
-  /** One nightly run. Its judge writes a judgment unless it breaks before a verdict. */
+  function writeReview({ status, unchecked = [] }: Review) {
+    if (status) writeVerdict(status);
+    writeFileSync(
+      join(outputDir("dashboard"), "dashboard-hermes-judge-review.json"),
+      JSON.stringify({ artifactKind: "review", reviewedRunId: `run-${runs}`, unchecked }),
+    );
+  }
+
+  const KEPT = "kept";
+
+  /**
+   * One nightly run. Its judge writes a judgment, breaks before a verdict, or
+   * keeps the last one; its review may leave another status in the judgment.
+   */
   async function night(
     fetchImpl: typeof fetch,
-    { judge = { exit: 0, status: "pass" }, args = [] }: { judge?: Judge; args?: string[] } = {},
+    { judge = { exit: 0, status: "pass" }, review = { exit: 0 }, args = [] }: { judge?: Judge | typeof KEPT; review?: Review; args?: string[] } = {},
   ) {
     resetProjectConfigForTests();
     const stages: string[] = [];
+    let mayKeep = false;
     const code = await run([...ARGS(), "--page=dashboard", ...args], {
       fetch: fetchImpl,
-      spawn: (script: string) => {
+      spawn: (script: string, stageArgs: string[]) => {
         stages.push(script);
+        if (script === "run-hermes-judge-review.mjs") {
+          if (review.exit <= 1) writeReview(review);
+          return review.exit;
+        }
         if (script !== "run-hermes-page-judge.mjs") return 0;
+        mayKeep = stageArgs.includes("--reuse-pass");
+        if (judge === KEPT) return 0;
         if (judge.status) judgeOnce(judge.status);
         return judge.exit;
       },
     });
-    return { code, stages, judged: stages.includes("run-hermes-page-judge.mjs") };
+    return { code, mayKeep, reviewed: stages.includes("run-hermes-judge-review.mjs") };
   }
 
-  it("skips judge and review for as long as staging runs the build that passed", async () => {
-    expect((await night(versionFetch("build-42"))).judged).toBe(true);
+  const deployEvents = () =>
+    readLedger(join(outputDir("dashboard"), "dashboard-qa-runs.jsonl"), { io: ledgerIo }).filter(event => event.kind === "deploy");
+
+  it("lets the judge keep its verdict for as long as staging runs the build it judged, and reviews it once", async () => {
+    expect(await night(versionFetch("build-42"))).toEqual({ code: 0, mayKeep: false, reviewed: true });
 
     for (let nights = 0; nights < 2; nights += 1) {
-      expect(await night(versionFetch("build-42"))).toEqual({ code: 0, stages: ["extract-page-e2e-spec.mjs"], judged: false });
+      expect(await night(versionFetch("build-42"), { judge: KEPT })).toEqual({ code: 0, mayKeep: true, reviewed: false });
     }
+    expect(deployEvents().map(({ runId, judgeSkipped }) => [runId, judgeSkipped])).toEqual([["run-1", false], ["run-1", true], ["run-1", true]]);
   });
 
-  it("judges the same build again once a sentence of the document changed", async () => {
+  it("reviews a new verdict on that same build, and goes on from there", async () => {
     await night(versionFetch("build-42"));
-    writeSpecDoc("dashboard", "Then: the badge says Team");
 
-    expect((await night(versionFetch("build-42"))).judged).toBe(true);
+    // Another account, a changed sentence: what the judge found is its own affair.
+    expect(await night(versionFetch("build-42"))).toEqual({ code: 0, mayKeep: true, reviewed: true });
+    expect(deployEvents().at(-1)).toMatchObject({ runId: "run-2", judgeSkipped: false });
+    expect((await night(versionFetch("build-42"), { judge: KEPT })).reviewed).toBe(false);
   });
 
   it.each<[string, typeof fetch, string[]]>([
     ["on a new build", versionFetch("build-43"), []],
     ["on --force-judge", versionFetch("build-42"), ["--force-judge"]],
     ["when the endpoint is down", async () => { throw new Error("ECONNREFUSED"); }, []],
-  ])("judges anyway %s", async (_case, fetchImpl, args) => {
+  ])("wants a new verdict %s", async (_case, fetchImpl, args) => {
     await night(versionFetch("build-42"));
 
-    expect((await night(fetchImpl, { args })).judged).toBe(true);
+    expect((await night(fetchImpl, { args })).mayKeep).toBe(false);
   });
 
   it.each<[string, Judge, boolean]>([
-    ["broke before a verdict", { exit: 3 }, true],
+    ["broke before a verdict", { exit: 3 }, false],
     ["failed the page", { exit: 1, status: "fail" }, true],
-    ["passed", { exit: 0, status: "pass" }, false],
-  ])("reads build 43 the next night by how the judge of the first night ended: %s", async (_case, judge, judgedAgain) => {
+    ["passed", { exit: 0, status: "pass" }, true],
+  ])("reads build 43 the next night by how the judge of the first night ended: it %s", async (_case, judge, mayKeep) => {
     // The pass of an earlier build, which a judge that breaks leaves in place.
     await night(versionFetch("build-42"));
+    await night(versionFetch("build-43"), { judge });
 
-    expect((await night(versionFetch("build-43"), { judge })).judged).toBe(true);
-    expect((await night(versionFetch("build-43"))).judged).toBe(judgedAgain);
+    expect((await night(versionFetch("build-43"))).mayKeep).toBe(mayKeep);
   });
 
-  it("judges a build that failed again after somebody's own run passed on another target", async () => {
-    await night(versionFetch("build-43"), { judge: { exit: 1, status: "fail" } });
+  it.each<[string, Review, boolean]>([
+    ["had its say", { exit: 0 }, true],
+    ["took the pass back", { exit: 1, status: "manual_review" }, true],
+    ["broke before it had an opinion", { exit: 4 }, false],
+    ["left an answer without a second look", { exit: 0, unchecked: ["a"] }, false],
+  ])("reads a build by how the review of its verdict ended: it %s", async (_case, review, mayKeep) => {
+    await night(versionFetch("build-42"), { review });
+
+    expect((await night(versionFetch("build-42"))).mayKeep).toBe(mayKeep);
+  });
+
+  it("reviews a pass that the judge keeps when no review ever looked at it, until one did", async () => {
+    const keepsIt = { judge: KEPT } as const;
+    const withoutReview = ["--review-on=fail"];
+    await night(versionFetch("build-42"), { args: withoutReview });
+
+    expect(await night(versionFetch("build-42"), { ...keepsIt, args: withoutReview })).toEqual({ code: 0, mayKeep: true, reviewed: false });
+    expect(await night(versionFetch("build-42"), { ...keepsIt, review: { exit: 4 } })).toEqual({ code: 4, mayKeep: true, reviewed: true });
+    expect(await night(versionFetch("build-42"), keepsIt)).toEqual({ code: 0, mayKeep: true, reviewed: true });
+    expect(await night(versionFetch("build-42"), keepsIt)).toEqual({ code: 0, mayKeep: true, reviewed: false });
+  });
+
+  it("takes a judge that left no new judgment, as in a dry run, for no verdict on the build", async () => {
+    await night(versionFetch("build-42"));
+    await night(versionFetch("build-43"), { judge: KEPT });
+
+    expect((await night(versionFetch("build-43"))).mayKeep).toBe(false);
+  });
+
+  it("wants a new verdict after somebody's own run, which may have judged another target", async () => {
+    await night(versionFetch("build-43"));
     judgeOnce("pass");
 
-    expect((await night(versionFetch("build-43"))).judged).toBe(true);
+    expect((await night(versionFetch("build-43"))).mayKeep).toBe(false);
   });
 
   it("reads the build id out of common version payload shapes", () => {

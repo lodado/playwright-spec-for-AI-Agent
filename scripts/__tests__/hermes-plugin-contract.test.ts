@@ -15,17 +15,21 @@ class Context:
     def register_tool(self, **tool): tools[tool['name']] = tool
 scope['register'](Context())
 scope['_post'] = lambda payload: payload
-assert set(tools) == {'qa_checkpoint', 'qa_upload_fixture'}
-for name, tool in tools.items():
-    schema = tool['schema']
+page = {'checkId': 'chk_one', 'url': 'http://localhost'}
+calls = {
+    'qa_checkpoint': (page, {'action': 'capture', **page}),
+    'qa_upload_fixture': ({**page, 'fixture': 'upload'}, {'action': 'upload', **page, 'fixture': 'upload'}),
+    'qa_read_document': ({'name': 'basic'}, {'action': 'read', 'document': 'basic'}),
+}
+assert set(tools) == set(calls)
+for name, (args, payload) in calls.items():
+    schema = tools[name]['schema']
     assert schema['name'] == name
     assert schema['parameters']['type'] == 'object'
-    assert set(schema['parameters']['required']) >= {'checkId', 'url'}
-    result = tool['handler']({'checkId': 'chk_one', 'url': 'http://localhost', 'fixture': 'upload'}, task_id='t', session_id='s', user_task='task')
+    assert set(schema['parameters']['required']) == set(args)
+    result = tools[name]['handler'](args, task_id='t', session_id='s', user_task='task')
     assert isinstance(result, str)
-    result = json.loads(result)
-    assert result['checkId'] == 'chk_one'
-    assert result['action'] in ('capture', 'upload')
+    assert json.loads(result) == payload
 print('native schema and dispatch contract passed')
 `;
   const home = mkdtempSync(join(tmpdir(), 'qa-plugin-contract-'));

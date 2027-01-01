@@ -185,6 +185,14 @@ describe("buildAbstractHermesQuery", () => {
     expect(query).toContain("Never mention test ids, selectors, element indexes or code.");
     expect(query).toContain("The live policy outranks the code");
   });
+
+  // A `Then` that repeats a label invites the judge to compare words, and it must not.
+  it("to ask for what a user gets, and for a `Never` that no other wording or value sets off", () => {
+    const query = buildAbstractHermesQuery({ task: "abstract-qa-spec-gwt" });
+
+    expect(query).toContain("`Then` is the promise of the title: what a user gets, not which words are on the screen.");
+    expect(query).toContain("Other wording or another value is never such an observation.");
+  });
 });
 
 describe("buildAbstractHermesQuery safety rules", () => {

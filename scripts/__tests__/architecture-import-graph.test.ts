@@ -16,7 +16,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const compiledModelPath = join(repoRoot, "scripts/__tests__/formal/refactor/trust.model.mjs");
 const binFile = "bin/playwright-spec-for-ai-agent.mjs";
 
-// P10 layer map, verbatim.
+// P10 layer map, verbatim, and the decision modules added since.
 const CORE_FILES = [
   "errors.mjs",
   "spec-hash.mjs",
@@ -24,7 +24,12 @@ const CORE_FILES = [
   "qa-run-ledger.mjs",
   "spec-annotation-reader.mjs",
   "judge-plan.mjs",
+  "judge-situation.mjs",
+  "judge-rules.mjs",
   "judgment.mjs",
+  "situation-report.mjs",
+  "review-parts.mjs",
+  "mask-email.mjs",
 ].map((name) => `scripts/${name}`);
 const CONFIG_FILES = ["hermes-qa-project-config.mjs", "staging-qa-config.mjs"].map((name) => `scripts/${name}`);
 const NODE_IO_BUILTINS = new Set(["fs", "child_process", "net", "http", "https", "os"]);

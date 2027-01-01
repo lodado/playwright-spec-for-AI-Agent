@@ -12,6 +12,7 @@
  * would simply fail validation.
  */
 import { writeFileSync } from "node:fs";
+import { summarizeSituation } from "./situation-report.mjs";
 
 /** The spec version this projection targets; the shape also validates under 1.0.0. */
 export const CTRF_SPEC_VERSION = "0.0.0";
@@ -73,6 +74,11 @@ export function toCtrf(judgment, { page = "", tool = {} } = {}) {
           evidenceRefs: Array.isArray(check?.evidenceRefs)
             ? check.evidenceRefs
             : undefined,
+          document: check?.document,
+          promise: check?.promise,
+          note: check?.note,
+          skipReason: check?.skipReason,
+          demotedFrom: check?.demotedFrom,
         }),
       });
     }
@@ -117,6 +123,7 @@ export function toCtrf(judgment, { page = "", tool = {} } = {}) {
         planSource: judgment?.planSource,
         specHash: judgment?.specHash,
         targetPath: judgment?.targetPath,
+        situation: summarizeSituation(judgment),
         coverage: judgment?.coverage,
         evidence: Array.isArray(judgment?.evidence)
           ? judgment.evidence

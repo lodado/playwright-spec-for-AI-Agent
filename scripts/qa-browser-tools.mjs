@@ -14,8 +14,11 @@ export function servesQaBrowserTools({ capabilities }) {
   return capabilities.browserTools === true && capabilities.auth === "cdp-attach";
 }
 
-/** The runner owns the browser and artifacts; the model can request only these two operations. */
-export async function startQaBrowserTools({ session, plannedChecks, allowedOrigins = [], allowedUrls = [], evidenceDir = null, label = "qa", secrets = [] }) {
+/**
+ * The runner owns the browser, the artifacts and the spec documents; the model
+ * can request only these operations. `documents` are what this session may read.
+ */
+export async function startQaBrowserTools({ session, plannedChecks, documents = [], allowedOrigins = [], allowedUrls = [], evidenceDir = null, label = "qa", secrets = [] }) {
   const checks = new Map(plannedChecks.map(check => [check.checkId, check]));
   if (checks.size !== plannedChecks.length) throw new Error("Duplicate tool check IDs.");
   const files = new Map();
@@ -29,9 +32,16 @@ export async function startQaBrowserTools({ session, plannedChecks, allowedOrigi
   for (const key of ["screenshots", "ariaSnapshots", "violations", "checkpoints", "uploads"]) evidence[key] ??= [];
   const receipts = new Map();
   // What this server's agent asked for. A rented browser keeps one record for all of its agents.
-  const ownEvidence = { checkpoints: [], uploads: [] };
+  const ownEvidence = { checkpoints: [], uploads: [], documents: [] };
   let queue = Promise.resolve();
   let closing = false;
+
+  function read(name) {
+    const document = documents.find(entry => entry.name === String(name ?? "").replace(/\.md$/, ""));
+    if (!document) throw new Error(`No such document. The documents of this session: ${documents.map(entry => entry.name).join(", ") || "none"}.`);
+    if (!ownEvidence.documents.includes(document.name)) ownEvidence.documents.push(document.name);
+    return document;
+  }
 
   async function capture(page, checkId) {
     if (!evidenceDir) return { checkId, url: page.url(), evidenceRefs: [] };
@@ -45,6 +55,7 @@ export async function startQaBrowserTools({ session, plannedChecks, allowedOrigi
   }
 
   async function execute(input) {
+    if (input?.action === "read") return read(input.document);
     if (!input || !["capture", "upload"].includes(input.action) || !checks.has(input.checkId)) throw new Error("Unknown action or check ID.");
     if (typeof input.url !== "string" || (!allowedUrls.includes(input.url) && !allowedOrigins.includes(new URL(input.url).origin))) throw new Error("Target URL is not allowed.");
     const pages = session.context.pages().filter(page => page.url() === input.url && !page.isClosed());

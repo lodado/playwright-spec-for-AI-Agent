@@ -19,19 +19,24 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const base = readFileSync(join(here, "JudgeSession.cfg"), "utf8");
 const constants = base.slice(base.indexOf("CONSTANTS"), base.indexOf("INVARIANTS"));
-const invariants = base.slice(base.indexOf("INVARIANTS"), base.indexOf("PROPERTY"));
 
-const SWITCHED_OFF = {
-  RunnerCleansUp: "NoLeak",
-  DetectInBrowser: "BrowseNeedsBrowser",
-  GuardsWhileRunning: "NoWriteOnReadOnly",
-  CloseBeforeNext: "OneProfileHolder",
-  StopIsRemembered: "StopIsFinal",
-  EvidencePerAttempt: "PassNeedsOwnEvidence",
-  StopBeatsVerdict: "StoppedIsNotJudged",
-};
+/** Each safeguard with a requirement it protects. One that protects two is listed twice. */
+const SWITCHED_OFF = [
+  ["RunnerCleansUp", "NoLeak"],
+  ["SurveyInBrowser", "BrowseNeedsBrowser"],
+  ["GuardsWhileRunning", "NoForbiddenWrite"],
+  ["SurveyReadOnly", "NoForbiddenWrite"],
+  ["ProofToLeaveOut", "LeftOutNeedsProof"],
+  ["EmptyIsNoPass", "GreenNeedsAPass"],
+  ["CloseBeforeNext", "OneProfileHolder"],
+  ["StopIsRemembered", "StopIsFinal"],
+  ["EvidencePerAttempt", "PassNeedsOwnEvidence"],
+  ["EvidencePerAttempt", "LeftOutNeedsProof"],
+  ["StopBeatsVerdict", "StoppedIsNotJudged"],
+];
 const REACHED = [
-  "NeverPasses", "NeverJudgesTwoTests", "NeverUsesEveryRetry", "NeverInterruptedWhileRunning", "NeverClaimsWithoutEvidence",
+  "NeverPasses", "NeverJudgesTwoTests", "NeverLeavesATestOut", "NeverFindsNoTest", "NeverKeepsAtOnce", "NeverKeepsAfterASurvey",
+  "NeverUsesEveryRetry", "NeverUsesEveryRetryOfTheSurvey", "NeverInterruptedWhileRunning", "NeverClaimsWithoutEvidence", "NeverLeavesOutWithoutEvidence",
 ];
 
 /** Runs TLC in a folder of its own and resolves to what it found. */
@@ -83,10 +88,10 @@ async function main() {
       const { clean, violated, states, log } = await runTlc("as-built", { cfg: base });
       return { name: "as built", ok: clean, found: clean ? `no counterexample in ${states} states` : `violates ${violated ?? `? see ${log}`}` };
     },
-    ...Object.entries(SWITCHED_OFF).map(([constant, expected]) => async () => {
-      const cfg = safety(`${constants.replace(`${constant} = TRUE`, `${constant} = FALSE`)}${invariants}`);
-      const { violated, log } = await runTlc(`without-${constant}`, { cfg });
-      return { name: `without ${constant}`, ok: violated === expected, found: violated ? `violates ${violated}` : `nothing, see ${log}` };
+    ...SWITCHED_OFF.map(([constant, requirement]) => async () => {
+      const cfg = safety(`${constants.replace(`${constant} = TRUE`, `${constant} = FALSE`)}INVARIANT ${requirement}\n`);
+      const { violated, log } = await runTlc(`without-${constant}-${requirement}`, { cfg });
+      return { name: `without ${constant}`, ok: violated === requirement, found: violated ? `violates ${violated}` : `nothing, see ${log}` };
     }),
     ...REACHED.map(operator => async () => {
       const { violated } = await runTlc(`reach-${operator}`, { cfg: safety(`${constants}INVARIANT ${operator}\n`) });

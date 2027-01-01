@@ -37,7 +37,7 @@ infrastructure failure never share one, because a nightly that cannot tell
 | Code | Name                | Meaning                                                            |
 | ---- | ------------------- | ------------------------------------------------------------------ |
 | 0    | `EXIT_OK`           | Judged green, or there was nothing to judge.                       |
-| 1    | `EXIT_VERDICT_FAIL` | The product under test was judged `fail`.                          |
+| 1    | `EXIT_VERDICT_FAIL` | The product under test was judged `fail`, or the review does not stand behind the verdict. |
 | 2    | `EXIT_USAGE`        | Wrong flags, missing `--page`, unusable or stale config/artifacts. |
 | 3    | `EXIT_ENVIRONMENT`  | Agent CLI, model, credentials, or staging missing or unreachable.  |
 | 4    | `EXIT_AGENT_OUTPUT` | The adapter ran but returned output we cannot use.                 |
@@ -48,10 +48,15 @@ Route 1 to the product owner and 2, 3, and 4 to whoever owns the harness:
 npx playwright-spec-for-ai-agent nightly --all --non-interactive || status=$?
 case "${status:-0}" in
   0) ;;
-  1) echo "staging is broken"; exit 1 ;;
+  1) echo "staging needs a look: a check failed, or the review doubts a pass"; exit 1 ;;
   *) echo "the QA harness is broken (exit ${status})"; exit "${status}" ;;
 esac
 ```
+
+A 1 can therefore follow a judge that said `pass`. A second AI session reviews every
+judgment, and a pass that it takes back becomes `manual_review`: the page may be
+fine, but somebody has to look. `show --page=<slug>` names the doubt. To keep such
+runs green, pass `--review-on=never`; then nobody doubts a pass.
 
 `nightly` aggregates several pages and several stages by **severity**, not by
 "last one wins", so an environment failure in `judge` is never overwritten by a
@@ -154,8 +159,9 @@ diagnostic print. Add `--check-network` to also fetch each configured target URL
 ### `$GITHUB_STEP_SUMMARY`
 
 When the variable is set, `judge` appends a per-page block — status, cause, run
-id, adapter and model, the summary, a checks table capped at 10 rows, coverage,
-and evidence filenames — and `report` appends its cross-page table. Pipes and
+id, adapter and model, the account, the summary, a checks table capped at 10 rows,
+coverage, and evidence filenames. `review` appends its own block, which names the
+verdict after the review, and `report` its cross-page table. Pipes and
 newlines are escaped and cells are truncated at 120 characters, so a check
 detail cannot break out of a markdown cell.
 
@@ -171,8 +177,8 @@ GitHub/Slack/Jira/Jenkins CTRF reporters without any adapter of ours. Field
 mapping is in [Artifacts](../reference/artifacts.md).
 
 `report --format=json --out=<path>` is the other machine-readable surface: one
-row per configured page with status, cause, check counts, coverage, adapter,
-model, `judgedAt`, age, and run id.
+row per configured page with status, cause, check counts, coverage, the account and
+the spec documents the verdict covers, adapter, model, `judgedAt`, age, and run id.
 
 ## Post to Slack
 
@@ -212,28 +218,36 @@ the body, so a verdict becomes a work item a coding agent can pick up. It needs
 `permissions: issues: write` and refuses to run on a public repository without
 `--allow-public`, because the body carries your staging URL and page structure.
 
-An unchanged failure set produces no comment, and only a later passing verdict
-closes the issue — merging a fix closes nothing, which is what keeps the loop
-from certifying itself. The full walkthrough, including how to point an agent at
+An unchanged failure set produces no comment. Only later verdicts close the issue,
+when they settled every test it reports — merging a fix closes nothing, which is
+what keeps the loop from certifying itself, and neither does a pass on an account
+those tests are not for. The full walkthrough, including how to point an agent at
 the label, is [Close the loop](./close-the-loop.md).
 
 ## Skip work that provably did not change
 
-`nightly` skips two stages when it can. Both can be forced.
+`nightly` skips work when it can. Both can be forced.
 
-- **`abstract-ai`** is skipped when the page has a spec document. Commit that
-  document: a page without one gets a fresh draft in every CI run, which nobody
-  reviewed and which may be phrased differently each time. When the tests
-  changed, `judge` exits 2 and names them. Run `spec-doc` locally, review the
-  change, and commit it. `--force-abstract` updates it in the run instead.
-- **`judge` and `review`** are skipped when `staging.versionUrl` reports a build
-  id that already produced a `pass` with these exact tests and this exact spec
-  document. `--force-judge` re-judges. An unreachable or non-OK version endpoint
-  judges anyway, and a build whose judge broke is judged again.
+- **`abstract-ai`** is skipped when the page has spec documents. Commit them: a
+  page without any gets a fresh draft in every CI run, which nobody reviewed and
+  which may be phrased differently each time. When the tests changed, `judge` exits
+  2 and names them. Run `spec-doc` locally, review the change, and commit it.
+  `--force-abstract` updates the documents in the run instead.
+- **The judging sessions and `review`** are skipped when `staging.versionUrl` reports
+  the build of the last verdict, and that verdict is a `pass` with these exact tests
+  and documents that covers every test which fits the account. `judge` still reads
+  the account to find that out, so after a change of plan the tests for the new plan
+  are judged. `--force-judge` asks for a new verdict. An unreachable or non-OK version
+  endpoint judges anyway, and so does a build whose judge or review broke. The exact
+  conditions are in [Configuration](../reference/configuration.md#versionurl).
 
-`--review-on=` controls the review stage: `fail` (default) runs it only when the
-verdict is not `pass` or some check is failing; `always` and `never` are the
-other two. `--skip-review` is an alias of `--review-on=never`.
+## Decide what gets a second look
+
+`--review-on=` controls the review stage. `always` (default) reviews every new
+verdict, because a wrong `pass` is what nobody notices. It costs one more agent call
+per page. `fail` runs the review only when the verdict is not `pass` or some check is
+failing, and then nobody doubts a pass. `never` skips it, and `--skip-review` is an
+alias of that.
 
 ## Related
 

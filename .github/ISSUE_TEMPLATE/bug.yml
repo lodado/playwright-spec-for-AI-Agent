@@ -37,9 +37,10 @@ body:
     attributes:
       label: Adapter and model
       description: >-
-        `QA_AI_ADAPTER` (hermes, aside, exec, fixture, or a module specifier)
-        and the model behind it — `HERMES_INFERENCE_MODEL`, `ASIDE_QA_MODEL`,
-        or the `QA_AGENT_CMD` command line for the exec adapter.
+        `QA_AI_ADAPTER` (hermes, claude, codex, aside, exec, fixture, or a
+        module specifier) and the model behind it — `HERMES_INFERENCE_MODEL`,
+        `QA_CLAUDE_MODEL`, `QA_CODEX_MODEL`, `ASIDE_QA_MODEL`, or the
+        `QA_AGENT_CMD` command line for the exec adapter.
       placeholder: "QA_AI_ADAPTER=hermes, HERMES_INFERENCE_MODEL=..."
     validations:
       required: true

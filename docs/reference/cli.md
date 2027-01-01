@@ -37,32 +37,54 @@ does not rewrite.
 ## spec-doc
 
 Reads a page's annotated Playwright tests and writes, or updates, its
-[spec document](./artifacts.md#the-spec-document): one file per page, one block
-per test. It runs `spec` and then `abstract-ai`. Read the document, correct it,
-and commit it — `judge` judges against it and nothing else.
+[spec documents](./artifacts.md#the-spec-documents): one folder per page, one
+document per top-level `test.describe`, one block per test. Tests outside a
+`describe` share one document per file. A `Read when` line at the top of each
+document says for which account it counts. The command runs `spec` and then
+`abstract-ai`. Read the documents, correct them, and commit them — `judge` judges
+against them and nothing else.
 
 | Option                          | Default | Required | Effect                                                                  |
 | ------------------------------- | ------- | -------- | ------------------------------------------------------------------------ |
 | `--page=<slug>`                 | —       | yes      | Page id.                                                                |
-| `--spec-dir=<path>`             | config  | no       | Folder of the page's Playwright tests, and of the document.              |
+| `--spec-dir=<path>`             | config  | no       | Folder of the page's Playwright tests, and of the documents.             |
 | `--on-conflict=<keep\|rewrite>` | unset   | no       | What happens to a block that a person edited and whose test changed.    |
 | `--force`                       | off     | no       | Write every block again, not only new and changed ones.                 |
 | `--dry-run`                     | off     | no       | Write the prompt and stop before calling the agent.                     |
 | `--allow-missing-fixtures`      | off     | no       | As for `spec`.                                                          |
 
 An update writes a block for each new or changed test, drops the block of a
-deleted test, and leaves the rest byte for byte as it is. It never touches your
-sentences without being told to. When a block you edited belongs to a test that
-changed or is gone, the command writes nothing, names the block, and exits 2:
+deleted test, and leaves the other blocks as they are. A test that only moved to
+another file keeps its sentences. One that got another `@qa-scenario` id counts as
+changed, because its sentences are about another account. A test with a new title is
+a new test, because the title is what its block was written from.
+
+A block stays in the document it is in, also when you put it there. Only a test that
+moved into another `test.describe`, or into one with the same title in another file,
+takes its block to the document of that `describe`.
+
+The update never replaces sentences that you edited without being told to. When a
+block you edited belongs to a test that changed, the command writes nothing, names
+the block, and exits 2:
 
 - `--on-conflict=keep` keeps your sentences and marks them as reviewed for the
   new test. When the test's policy changed, adapt the block and its `Policy`
   line first.
 - `--on-conflict=rewrite` has the agent write them again.
 
+When its test is gone, the block cannot stay. Copy the sentences you still need,
+delete the block, and run the command again. A document that somebody changes while
+the agent writes also stops the run with exit 2, and nothing is written.
+
+The `Read when` line of a document is written again when its tests change, also
+when you accepted it as it was. The command then prints the old line next to the
+name of the document, so check the new one. A line you edited yourself always
+stays, whatever you pass, and the command names it when the tests below it changed.
+A document without a test left is deleted, unless it holds something you wrote.
+
 Reads and writes: as `spec` and `abstract-ai` below.
 
-Exit codes: 0 when the document is up to date. 2 for usage errors and for a
+Exit codes: 0 when the documents are up to date. 2 for usage errors and for a
 conflict. 3 and 4 as for `abstract-ai`.
 
 ## spec
@@ -91,10 +113,10 @@ Annotation syntax lives in [Annotations](./annotations.md).
 ## abstract-ai
 
 The second half of `spec-doc`: sends new and changed tests to the AI agent, which
-writes their Given/When/Then/Never blocks. The agent receives each test's title,
-its annotations, and its Playwright code. The title is the authority; the code is
-reference for what the title leaves open. When every block is up to date, no
-agent is called.
+writes their Given/When/Then/Never blocks and the `Read when` line of each new
+document. The agent receives each test's title, its annotations, and its Playwright
+code. The title is the authority; the code is reference for what the title leaves
+open. When everything is up to date, no agent is called.
 
 | Option                          | Default | Required | Effect                                                  |
 | ------------------------------- | ------- | -------- | -------------------------------------------------------- |
@@ -104,14 +126,14 @@ agent is called.
 | `--on-conflict=<keep\|rewrite>` | unset   | no       | As for `spec-doc`.                                      |
 
 Reads: `<page>-qa-spec.json`, the test files it was made from, and the existing
-spec document.
+spec documents.
 
-Writes: `{page}.qa-spec.md` next to the tests, and in the output directory
+Writes: the folder `<page>.qa-spec/` next to the tests, and in the output directory
 `<page>-qa-spec-live.json`, `<page>-qa-spec-live.md`,
 `<page>-qa-abstract-audit.json`, `<page>-hermes-abstract-query.txt`,
 `<page>-hermes-abstract-raw-output.txt`.
 
-Exit codes: 0 when the document is up to date. 2 for usage errors and conflicts.
+Exit codes: 0 when the documents are up to date. 2 for usage errors and conflicts.
 3 when the agent CLI, model, or provider key is missing. 4 when the agent ran
 but returned output the harness cannot use.
 
@@ -151,9 +173,11 @@ The three session paths, and when to pick each, are in
 ## judge
 
 Opens the target page in a browser through the AI agent and judges the live DOM
-against the page's [spec document](./artifacts.md#the-spec-document). Each test
-is judged in an AI session and a browser of its own, one after the other. The
-run's verdict is the worst of them.
+against the page's [spec documents](./artifacts.md#the-spec-documents). When some of
+them count only for certain accounts, an AI session reads the account first, writes
+nothing, and picks the tests that fit it. Each of those is judged in an AI session
+and a browser of its own, one after the other. The run's verdict is the worst of
+them.
 
 | Option                                    | Default  | Required | Effect                                                                                     |
 | ----------------------------------------- | -------- | -------- | ------------------------------------------------------------------------------------------- |
@@ -165,11 +189,11 @@ run's verdict is the worst of them.
 | `--password=<secret>`                     | `STAGING_QA_PASSWORD` | no | Staging account password. Unused when a session path is configured.                 |
 | `--auth-required=false`                   | `true`   | no       | Skip login for a public target page.                                                       |
 | `--credentials-in-prompt`                 | off      | no       | Legacy: embed credentials in the agent prompt instead of using the login session.          |
-| `--expected-plan=<plan>`                  | config   | no       | Plan label the scenarios assume.                                                           |
-| `--expected-subscription-status=<status>` | config   | no       | Expected account state, uppercased. `--expected-account-state=` is the current name.       |
-| `--state=<id>`                            | detected | no       | Judge the tests of this account state, without detecting it. Must be a `@qa-scenario` id of the page. |
-| `--account-notes=<text>`                  | config   | no       | Free text forwarded verbatim into the agent prompt.                                        |
-| `--cdp-url=<url>`                         | `QA_BROWSER_CDP_URL` | no | Judge through a browser you already run and signed into. Use one that is for QA only: the request guards cover all of its tabs. |
+| `--expected-subscription-status=<status>` | config   | no       | The account state this page is meant to be tested in, uppercased. `--expected-account-state=` is the current name. When none of its tests fits the account any more, the run exits 3. Only a session that reads the account can tell: a page whose documents are all read `always`, and a run with `--state=`, check nothing and say so. |
+| `--state=<id>`                            | read from the account | no | Judge the tests of this account state and the `@qa-always-run` ones, without reading the account. Must be a `@qa-scenario` id of the page. |
+| `--reuse-pass`                            | off      | no       | Read the account, then keep the last verdict instead of judging, if it is a pass for the same target, tests, and sentences that covers every test which fits the account. `nightly` sets it when the build did not change. |
+| `--expected-plan=<plan>`, `--account-notes=<text>` | config | no | Accepted, but without effect: no prompt has them.                                         |
+| `--cdp-url=<url>`                         | `QA_BROWSER_CDP_URL` | no | Judge through a browser you already run and signed into. Use one that is for QA only: the request guards cover all of its tabs, and a tab that opens during a test is closed after it. |
 | `--browser-provider=<name>` | `QA_BROWSER_PROVIDER`, else `local` | no | `browserbase` requires a CDP-capable adapter and rejects explicit CDP/credential-prompt conflicts. |
 | `--browserbase-profile=<name>` | `QA_BROWSERBASE_PROFILE`, else `default` | no | Reuse this account's scoped Context, unless storageState is configured. |
 | `--browserbase-timeout=<seconds>` | `QA_BROWSERBASE_TIMEOUT_SECONDS`, else `600` | no | Remote session timeout, `60..21600`. |
@@ -177,11 +201,12 @@ run's verdict is the worst of them.
 | `--non-interactive`                       | off in a TTY | no   | Skip prompts. `--yes` and `-y` are aliases; `CI=true` has the same effect.                 |
 | `--dry-run`                               | off      | no       | Write the prompt and plan, then stop before calling the agent.                             |
 
-Reads: `<page>-qa-spec.json` and the spec document `{page}.qa-spec.md`.
+Reads: `<page>-qa-spec.json` and the spec documents in `<page>.qa-spec/`.
 
 Writes: `<page>-hermes-judgment.json`, `<page>-hermes-judgment.md`,
 `<page>-qa-judge-plan.md`, one `<page>-hermes-query-checkN.txt` and
-`<page>-hermes-raw-output-checkN.txt` per AI session,
+`<page>-hermes-raw-output-checkN.txt` per judged test, the same two files named
+`<page>-hermes-detect-…` for the session that read the account,
 `<page>-qa-evidence-manifest.json`,
 `<page>-qa-report.ctrf.json`, `<page>-qa-verdict-history.json`, an appended
 `<page>-qa-runs.jsonl`, an `evidence/` directory, and a `videos/` directory when
@@ -189,11 +214,12 @@ Writes: `<page>-hermes-judgment.json`, `<page>-hermes-judgment.md`,
 variable is set.
 
 Exit codes: 0 when the verdict passes the `--fail-on` gate. 1 when it does not.
-2 for usage errors, including an unknown `--fail-on` or `--state` value, and a
-spec document that is missing or does not match the tests. 3 when the agent
-backend, credentials, or staging origin are unusable. 4 when the agent returned
-unusable output. 129, 130, or 143 when SIGHUP, SIGINT, or SIGTERM stopped the
-run; no verdict is written then.
+2 for usage errors, including an unknown `--fail-on` or `--state` value, and spec
+documents that are missing or do not match the tests. 3 when the agent backend,
+credentials, or staging origin are unusable, when the page cannot be read with the
+QA account, and when the account is no longer in the expected state. 4 when the
+agent returned unusable output. 129, 130, or 143 when SIGHUP, SIGINT, or SIGTERM
+stopped the run; no verdict is written then.
 
 How a verdict is reached, and which floors can downgrade it, is in
 [How verdicts are decided](../explanation/how-verdicts-are-decided.md).
@@ -201,27 +227,39 @@ How a verdict is reached, and which floors can downgrade it, is in
 ## review
 
 Re-reviews the judgment with a second agent pass that does not browse: it reads
-the plan, the judgment, the captured evidence, and the run ledger.
+the plan, the judgment, the captured evidence, and the run ledger, and says which
+passes and which not-applicable tests it doubts. Each of those becomes
+`manual_review` in the judgment, and the run's verdict follows. So it does when the
+review holds that a left-out test is for this account. A review never raises a
+result.
+
+When the captures do not fit into one prompt, the review takes several, each with
+some of the checks.
 
 | Option                 | Default | Required | Effect                                                                     |
 | ---------------------- | ------- | -------- | ---------------------------------------------------------------------------- |
 | `--page=<slug>`        | —       | yes      | Page id.                                                                   |
 | `--target-path=<path>` | config  | no       | Staging path, used to label the review.                                    |
-| `--samples=<n>`        | `1`     | no       | Integer 1–9. Runs the review `n` times and takes a per-criterion majority. |
+| `--samples=<n>`        | `1`     | no       | Integer 1–9. Runs the review `n` times. A criterion gets the majority's verdict, a doubt counts when at least half of the reviews have it, and one flagged review flags them all. |
 | `--dry-run`            | off     | no       | Write the prompt and stop before calling the agent.                        |
 
-Reads: `<page>-qa-judge-plan.md` (falling back to `<page>-qa-spec-live.md`) and
-`<page>-hermes-judgment.json`.
+Reads: `<page>-qa-judge-plan.md` (falling back to `<page>-qa-spec-live.md`),
+`<page>-hermes-judgment.json`, the ARIA captures it names, and the run's entries in
+`<page>-qa-runs.jsonl`.
 
 Writes: `<page>-hermes-judge-review.json`, `<page>-hermes-judge-review.md`,
-`<page>-hermes-judge-review-query.txt`, and
+`<page>-hermes-judge-review-packet.md`, `<page>-hermes-judge-review-query.txt`, and
 `<page>-hermes-judge-review-raw-output.txt` — one raw file per sample, suffixed
-`-sample1`, `-sample2`, … when `--samples=` is above 1.
+`-sample1`, `-sample2`, … when `--samples=` is above 1. From the second prompt on,
+these three carry `-part2`, `-part3`, … as well. When it lowers a result it
+also rewrites the judgment, the evidence manifest, the CTRF report, and the run's
+entry in the verdict history. It appends `review-start` and `review` events to
+`<page>-qa-runs.jsonl`.
 
-Exit codes: 0 when the review is clean. 1 when the overall review is `flagged`,
-when samples disagreed (`unstable`), or when any criterion is `fail` or
-`concern`. 2 when `--samples=` is not an integer from 1 to 9, or the judgment
-artifact is missing. 3 and 4 as for `judge`.
+Exit codes: 0 when the review approves the judgment, also with remarks (`concern`).
+1 when it is `flagged`: an answer was taken back, or a criterion is `fail`. 2 when
+`--samples=` is not an integer from 1 to 9, when the judgment artifact is missing, or
+when the page was judged again in the meantime. 3 and 4 as for `judge`.
 
 ## slack
 
@@ -234,7 +272,8 @@ Posts the stored verdict to a Slack incoming webhook.
 | `--base-url=<url>`     | config     | no       | Origin used to build the link in the message.   |
 
 `--notify=failures` posts on every status that is not `pass`, because a skipped
-or unrecognised verdict means nothing was verified.
+or unrecognised verdict means nothing was verified. Every message names the account
+the verdict is about and the spec documents nobody judged on it.
 
 Reads: `<page>-hermes-judgment.json`, `<page>-hermes-judge-review.json` when it
 exists, `<page>-qa-ack.json`, and the `<page>-qa-run.invalid` quarantine marker.
@@ -261,17 +300,24 @@ or many.
 | `--target-path=<path>` | config  | no              | Single page only. Ignored for `--pages=` and `--all`, where config decides.     |
 | `--with-slack`         | off     | no              | Run the `slack` stage on `fail` and `manual_review`.                            |
 | `--with-issues`        | off     | no              | Run the `issues` stage after `review` for each page.                            |
-| `--review-on=<mode>`   | `fail`  | no              | `always` \| `fail` \| `never` — when to run the review stage.                   |
+| `--review-on=<mode>`   | `always` | no             | `always` \| `fail` \| `never` — when to run the review stage. `fail` reviews only verdicts that are not a pass, and then nobody doubts a pass. |
 | `--skip-review`        | off     | no              | Alias of `--review-on=never`.                                                   |
-| `--skip-abstract-ai`   | off     | no              | Never write a spec document, even when the page has none.                        |
-| `--force-abstract`     | off     | no              | Update the page's spec document before judging.                                  |
-| `--force-judge`        | off     | no              | Judge even when `versionUrl` reports an already-passed build.                    |
+| `--skip-abstract-ai`   | off     | no              | Never write spec documents, even when the page has none.                         |
+| `--force-abstract`     | off     | no              | Update the page's spec documents before judging.                                 |
+| `--force-judge`        | off     | no              | A new verdict, even when `versionUrl` reports the build of the last one.         |
 | `--non-interactive`    | off in a TTY | no         | Forwarded to `judge`.                                                            |
 
-A page that has a spec document is judged against it as it is: `nightly` does not
-change a document people reviewed. When the tests changed since, `judge` stops
-that page with exit 2 until somebody runs `spec-doc`. A page without a document
-gets one, with a warning that nobody reviewed it.
+A page that has spec documents is judged against them as they are: `nightly` does
+not change documents people reviewed. When the tests changed since, `judge` stops
+that page with exit 2 until somebody runs `spec-doc`. A page without documents gets
+them, with a warning that nobody reviewed them.
+
+When staging still runs the build of the last verdict, `judge` gets `--reuse-pass`:
+it reads the account and keeps the pass if that verdict covers every test which fits
+the account now. A kept pass is not reviewed again, unless its review never finished
+or skipped an answer. When the review of a pass breaks, the `issues` stage still
+files what the run found, but it closes nothing, because nobody doubted that pass
+yet.
 
 Every argv entry `nightly` does not consume itself is forwarded to the stage
 scripts, so `--fail-on=`, `--samples=`, `--notify=`, and `--strict-config` reach
@@ -304,8 +350,9 @@ that other commands print above their output are captured into the table here.
 
 ## show
 
-Prints the latest verdict, per-check table, coverage, and artifact paths for one
-page.
+Prints the latest verdict, the account it is about, the per-check table, coverage,
+and artifact paths for one page. It is the one command that names every test the
+account left out, each with the reason.
 
 | Option                  | Default | Required | Effect                                       |
 | ----------------------- | ------- | -------- | ---------------------------------------------- |
@@ -324,7 +371,9 @@ Exit codes: 0. 2 when `--page=` is missing.
 
 ## report
 
-Renders one table over every configured page's latest judgment.
+Renders one table over every configured page's latest judgment. Besides the verdict
+it has a column for the account the verdict is about, and one for how many of the
+page's spec documents it covers (`2/7`).
 
 | Option               | Default             | Required | Effect                                              |
 | -------------------- | ------------------- | -------- | ----------------------------------------------------- |
@@ -347,7 +396,7 @@ or a value flag is invalid.
 
 Files one GitHub issue per page whose verdict still needs someone to act, using
 the `handoff` document as the body. It reuses an open issue rather than filing a
-new one each night, and closes it when a later run passes.
+new one each night, and closes it when later runs settled every test it reports.
 
 | Option              | Default      | Required | Effect                                                              |
 | ------------------- | ------------ | -------- | --------------------------------------------------------------------- |
@@ -362,9 +411,9 @@ new one each night, and closes it when a later run passes.
 Environment: `GITHUB_TOKEN` (the workflow needs `permissions: issues: write`)
 and `GITHUB_REPOSITORY` as `owner/repo`. GitHub Actions supplies both.
 
-Reads: `<page>-hermes-judgment.json`, `<page>-qa-ack.json`,
-`<page>-qa-verdict-history.json`, `<page>-qa-run.invalid`, and everything
-`handoff` reads to build the body.
+Reads: `<page>-hermes-judgment.json`, `<page>-hermes-judge-review.json`,
+`<page>-qa-runs.jsonl`, `<page>-qa-ack.json`, `<page>-qa-verdict-history.json`,
+`<page>-qa-run.invalid`, and everything `handoff` reads to build the body.
 
 Writes: an issue, a comment, or a state change on GitHub, and an `issue` event
 appended to `<page>-qa-runs.jsonl`.
@@ -379,9 +428,21 @@ appended to `<page>-qa-runs.jsonl`.
   comments and rewrites the body. A recurrence on a closed issue reopens that
   thread instead of filing a second one, so what was already tried stays
   attached.
-- **A passing verdict closes it.** Only a real re-judgment against staging can
-  produce that verdict, so a merged fix closes nothing by itself — the next run
-  does.
+- **A passing verdict closes it, once it settled every test the issue reports.**
+  Only a real re-judgment against staging can produce that verdict, so a merged
+  fix closes nothing by itself — the next run does.
+- **A pass on another account closes nothing.** An issue about the Free plan stays
+  open while the QA account is on Growth, because no run judged those tests. A
+  changed body lists such tests under "Reported earlier, not settled by this run",
+  and keeps what it said about each of them under `## Earlier report — <title>`.
+  The issue closes when each of its tests passed, was acknowledged, or is gone from
+  the specs.
+- **The passes of a doubtful run settle nothing.** That is a run whose review never
+  finished or does not stand behind it, one with a
+  [violation](./artifacts.md#violation-kinds) that moves the verdict, and one whose
+  verdict no check explains. It still files the checks that failed. Without such a
+  check it neither files nor closes. A review that only took other answers back, or
+  misses evidence or an answer for a test that did not pass, leaves the passes alone.
 - **`HARNESS_DEFECT` is not filed by default**, nor is a quarantined run: a
   check that was never really judged is ops work, and filing it at the
   application team is how a label becomes noise. `--include-harness` opts in.
@@ -402,10 +463,11 @@ call fails. One page's API failure does not stop the others.
 
 ## handoff
 
-Renders the latest verdict as a fix-planning task for a coding agent: every
-unsettled check with the frozen Given/When/Then it was judged against, the spec
-file and `@qa-live-policy` it came from, what the judge reported observing, the
-reviewer's flags, and how often the check has flipped across same-spec runs.
+Renders the latest verdict as a fix-planning task for a coding agent: the account
+it is about, and every unsettled check with the frozen Given/When/Then it was judged
+against, the spec file and `@qa-live-policy` it came from, what the judge reported
+observing, the reviewer's doubts, and how often the check has flipped across runs
+that were asked the same.
 
 | Option          | Default | Required | Effect                                                    |
 | --------------- | ------- | -------- | --------------------------------------------------------- |
@@ -426,9 +488,11 @@ plan, because a verdict that repairs itself is a verdict nobody can trust.
 
 Everything the judge wrote is quoted, never inlined as instruction, and scanned
 with the same injection patterns the runner applies to aria snapshots; a
-suspicious line keeps its text and gains an `[!] injection-shaped` marker. This
-is the one artifact whose reader holds write access to the repository, so it is
-built to be read as evidence rather than obeyed.
+suspicious line keeps its text and gains an `[!] injection-shaped` marker. A
+heading holds only the title of a test that the plan or the specs have; what the
+judge calls a check that nobody planned is quoted below it. This is the one
+artifact whose reader holds write access to the repository, so it is built to be
+read as evidence rather than obeyed.
 
 Exit codes: 0, including when there is no judgment to hand off. 2 when `--page=`
 is missing or `--out=` cannot be written.
@@ -473,26 +537,40 @@ a throwaway config and passes `--config=`, `--project-root=`,
 
 Reads: the bundled demo spec and fixture responses.
 
-Writes: the throwaway project with its spec document and `__QA__` directory, removed on exit unless
+Writes: the throwaway project with its spec documents and `__QA__` directory, removed on exit unless
 `--keep` or `--out=` was passed.
 
 Exit codes: 0 even when a stage exits non-zero — `demo` prints the stage's exit
 code and continues, so a deliberately failing stage still demonstrates the whole
 pipeline.
 
-## `benchmark`
+## benchmark
 
-Evaluate frozen QA cases with `--repeat=<1-100>` and optional
-`--output=<file.json>`. The default run validates the harness without network
-access or model credentials. `--adapter=<name>` explicitly opts into evidence-only
-model evaluation and may incur provider charges.
+Asks an agent about recorded screens whose right answer is known, with the prompts
+of a real run, and counts what it gets wrong. Without `--adapter=` no agent is
+called: the command then only checks the harness, offline and for free.
+
+| Option              | Default | Required | Effect                                                             |
+| ------------------- | ------- | -------- | -------------------------------------------------------------------- |
+| `--adapter=<name>`  | —       | no       | Ask this agent. It uses your login or key and may cost money.      |
+| `--repeat=<n>`      | `1`     | no       | Integer 1–100. How often every case is asked.                      |
+| `--output=<file>`   | —       | no       | Also write the report as JSON to this file.                        |
 
 ```bash
-npx playwright-spec-for-ai-agent benchmark --repeat=3 --output=benchmark.json
+npx playwright-spec-for-ai-agent benchmark --adapter=claude --output=benchmark.json
 ```
 
-See [the benchmark guide](../how-to/benchmark.md) for metric definitions and
-limits. This command does not use project/browser configuration flags.
+Reads: the recorded screens of the package. No browser opens, and no project config
+is needed.
+
+Prints: the report as JSON on stdout. Then the score and every wrong answer by name
+on stderr, for whoever runs it by hand.
+
+Exit codes: 0 when every answer was right. 1 when an answer was wrong. 2 for a bad
+flag value. 3 and 4 as for `judge`.
+
+See [the benchmark guide](../how-to/benchmark.md) for the metrics and the recorded
+scores.
 
 ## Global options
 
@@ -534,7 +612,7 @@ The exit codes are part of the CLI contract, so CI can branch on them.
 | Code | Name          | Meaning                                                                   |
 | ---- | ------------- | --------------------------------------------------------------------------- |
 | 0    | ok            | Judged green, or nothing to judge.                                        |
-| 1    | verdict fail  | The product under test was judged `fail` (or `manual_review` under `--fail-on=manual_review`). |
+| 1    | verdict fail  | The product under test was judged `fail` (or `manual_review` under `--fail-on=manual_review`), or the review does not stand behind the judgment, also when that was a `pass`. |
 | 2    | usage         | Wrong flags, a missing `--page=`, or unusable config.                     |
 | 3    | environment   | Agent CLI, model, credentials, or staging missing or unreachable.         |
 | 4    | agent output  | The adapter ran but returned output the harness cannot use.               |
@@ -554,7 +632,6 @@ flags work today and are absent from `--help`:
 
 | Flag                            | Accepted by                            | Note                                                                                        |
 | ------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `--expected-account-state=`     | `judge`                                | Current name for `--expected-subscription-status=`. |
 | `--dashboard-path=`             | `judge`, `login`                       | Default path used when building login context. The router rewrites the space form.          |
 | `--root=`                       | every config-loading command           | Alias of `--project-root=`.                                                                 |
 | `--target-path=`                | `slack`                                | `slack` resolves a target path and exits 2 when none resolves for the page.                 |

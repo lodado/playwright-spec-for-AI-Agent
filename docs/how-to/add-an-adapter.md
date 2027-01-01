@@ -94,8 +94,15 @@ pipeline awaits the async entrypoint for every stage.
 
 `options` carries `{ paths, secrets, requiredKeys, requiredKeyGroups, mode }`.
 `mode` is `"browse"` for `judge` and `"text-only"` for `abstract-ai` and
-`review`. `requiredKeys` differs per stage (`["status"]`, `["livePlan"]`,
-`["criteria", "overallReview"]`), which is how one `run` serves all three.
+`review`. `requiredKeys` names the keys the answer must have, and differs per
+session, which is how one `run` serves them all:
+
+| Session                                        | `requiredKeys`                                     |
+| ---------------------------------------------- | -------------------------------------------------- |
+| `abstract-ai`                                  | `["livePlan"]`, or `["documents"]` when only `Read when` lines are missing |
+| `judge`, reading the account                   | `["page", "facts"]`                                |
+| `judge`, one test                              | `["status"]`                                       |
+| `review`                                       | `["criteria", "overallReview"]`, and `"secondLook"` when there is an answer to doubt |
 
 ### Capture an intermediate browser state
 
@@ -159,6 +166,11 @@ The defaults are `auth: "credentials-in-prompt"`, `supportsMaxTurns: false`,
   server at `options.browserTools` (`url`, `token`). Its evidence then comes from
   there, and `options.captureEvidence()` is not given. A blocking adapter that
   declares it runs in a child process, where functions in `options` do not arrive.
+  In the session that reads the account, `options.browserTools.servesDocuments` is
+  `true`. The prompt then only lists the spec documents, and your agent opens one
+  by sending `{ "action": "read", "document": "<name>" }` to the same server, which
+  answers `{ "text": "…" }`. `scripts/qa-read-document.mjs <name>` does that from a
+  shell. Without `browserTools`, all documents are in the prompt.
 - Declare `auth: "self-prelogin"` only if your adapter drives its own persistent
   browser, and export `prelogin({ loginUrl, email, password })` alongside it.
 

@@ -21,6 +21,8 @@ import { readArtifact } from "./artifact-schema.mjs";
 import { lastEntry } from "./qa-run-ledger.mjs";
 import { ledgerIo } from "./node-io.mjs";
 import { appendStepSummary } from "./github-summary.mjs";
+import { reviewOf, tableCell } from "./judgment.mjs";
+import { summarizeSituation } from "./situation-report.mjs";
 import {
   EXIT_ENVIRONMENT,
   EXIT_OK,
@@ -103,9 +105,11 @@ export function staleness(judgedAt, now = new Date()) {
   return { hours, label };
 }
 
+/** @import { SituationSummary } from "./situation-report.mjs" */
+
 /**
  * @returns {{ page: string, status: string, cause: string, checks: object,
- *             coverage: object, adapter: string, model: string,
+ *             coverage: object, situation: SituationSummary|null, adapter: string, model: string,
  *             judgedAt: string|null, runId: string|null, ageLabel: string,
  *             quarantined: boolean, review: string|null, lastEvent: string|null }}
  */
@@ -113,7 +117,7 @@ export function collectPageReport(page, now = new Date()) {
   const paths = artifactPaths(page);
   const marker = existsSync(paths.runInvalidMarker);
   const judgment = readOptional(paths.hermesJudgmentJson, "judgment");
-  const review = readOptional(paths.hermesReviewJson, "review");
+  const review = reviewOf(judgment, readOptional(paths.hermesReviewJson, "review"));
   const ledgerTail = lastEntry(paths.runsLedger, { io: ledgerIo });
 
   let status;
@@ -135,6 +139,7 @@ export function collectPageReport(page, now = new Date()) {
       addressed: Number(coverage.addressed ?? 0),
       missing: missing.length,
     },
+    situation: summarizeSituation(judgment),
     adapter: judgment?.agentMeta?.adapter ?? "—",
     model: judgment?.agentMeta?.model ?? "",
     judgedAt: judgment?.judgedAt ?? null,
@@ -160,6 +165,13 @@ function agentCell(row) {
   return row.model ? `${row.adapter} (${row.model})` : row.adapter;
 }
 
+/** How many of the page's spec documents this verdict says something about. */
+function documentsCell({ situation }) {
+  if (!situation) return "—";
+  const { judged, notJudged } = situation;
+  return `${judged.length}/${judged.length + notJudged.length}`;
+}
+
 export function renderMarkdown(rows, { title = "Page QA report" } = {}) {
   const header = [
     "Page",
@@ -167,6 +179,8 @@ export function renderMarkdown(rows, { title = "Page QA report" } = {}) {
     "Cause",
     "Checks (p/f/m)",
     "Coverage",
+    "Account",
+    "Documents",
     "Agent",
     "Judged",
     "Age",
@@ -180,6 +194,8 @@ export function renderMarkdown(rows, { title = "Page QA report" } = {}) {
     row.coverage.planned
       ? `${row.coverage.addressed}/${row.coverage.planned}${row.coverage.missing ? ` (${row.coverage.missing} missing)` : ""}`
       : "—",
+    tableCell(row.situation?.account ?? "—"),
+    documentsCell(row),
     agentCell(row),
     row.judgedAt ?? "—",
     row.ageLabel,

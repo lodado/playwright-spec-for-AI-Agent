@@ -58,45 +58,56 @@ test("shows health score on dashboard", async ({ page }) => {
 });
 ```
 
-**② `spec-doc` → `dashboard.qa-spec.md`** — one document per page, next to its specs. CI mock literals become intent, because they cannot be replayed live. You correct the sentences and commit the file; only new or changed tests are written again.
+**② `spec-doc` → `dashboard.qa-spec/`** — a folder next to your specs, with one document per situation an account can be in. CI mock literals become intent, because they cannot be replayed live. You correct the sentences and commit them; only new or changed tests are written again.
 
 ```markdown
+# active
+
+Read when: the account has an active subscription.
+
 ### ACTIVE — shows health score on dashboard
 
 Policy: mock-judgment · Source: dashboard.spec.ts
 
-Given: the dashboard is open for an account that has a health score
-When: in mock-judgment mode, read the health-score area without changing anything
-Then: a numeric score with its unit and a readable status label are shown. mutations: 0
-Never: the score area is empty, keeps loading, or shows a label without a number
+Given: the account has an active subscription and a health score
+
+When: open the dashboard and look at the health score
+
+Then: a numeric score and a label that rates it are shown
+
+Never: the score is empty, keeps loading, or is a label without a number
 ```
 
-**③ `judge` → `dashboard-hermes-judgment.md`** — the agent browses, the harness scores. Every test gets an AI session and a browser of its own, sees only its own block, and is retried alone; the page gets the worst result.
+**③ `judge` → `dashboard-hermes-judgment.md`** — one AI session finds out which account it is signed in as, and opens only the documents that fit. Then every test in them gets a session and a browser of its own. The page gets the worst result.
 
 ```markdown
-- Status: **manual_review**  ·  Cause: SPEC_GAP  ·  Run: `run-4f2a91c0`
+- Status: **fail**
+- Cause: `PRODUCT_DEFECT`
+- Account: plan: Basic, subscription: active
+- Judged: active.md (1 of 1 test)
+- Not judged: cancelled.md (3 tests, last judged 2026-11-20)
 
-| Result        | Item                            | Detail                                                      |
-| ------------- | ------------------------------- | ----------------------------------------------------------- |
-| manual_review | shows health score on dashboard | Widget visible but shows label "Good" with no numeric score. |
+| Result | Cause          | Item                            | Promise                                       | Detail                                                             |
+| ------ | -------------- | ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------ |
+| fail   | PRODUCT_DEFECT | shows health score on dashboard | The user sees how healthy their account is.   | The widget reads "Good", with "undefined" where the score belongs. |
 ```
 
-Out of `fail` because the widget is present; out of `pass` because the plan asked for a score and none was observed.
+"Good" where the CI mock says "Excellent" is no defect: the judge asks whether a user gets what the title promises, for this account and with the data it has today. `undefined` in place of a score breaks that promise. [What live QA judges](docs/explanation/live-qa.md) explains the question.
 
 **④ `handoff` (or `issues`)** — the same verdict, addressed to whoever fixes it.
 
 ```markdown
 ## Check 1 — shows health score on dashboard
 
-Result: **manual_review** · cause SPEC_GAP · judge confidence high
+Result: **fail** · cause PRODUCT_DEFECT · judge confidence high
 
 Contract (frozen live plan, do not restate it differently):
-- Then: a numeric score with its unit and a readable status label are shown. mutations: 0
+- Then: a numeric score and a label that rates it are shown
 
-Origin: spec file `dashboard.spec.ts` · policy `@qa-live-policy: mock-judgment`
+Origin: spec file `dashboard.spec.ts` · spec document `active.md` · scenario `ACTIVE` · policy `@qa-live-policy: mock-judgment`
 
 What the judge reported observing:
-> Widget visible but shows label "Good" with no numeric score.
+> The widget reads "Good", with "undefined" where the score belongs.
 ```
 
 Piped into a coding agent, or filed as a GitHub issue by `nightly --with-issues`.
@@ -105,8 +116,8 @@ Piped into a coding agent, or filed as a GitHub issue by `nightly --with-issues`
 
 QA intent lives in the specs you already have, as `//` comments. `spec` reads
 them. `spec-doc` also shows each live test's body to the agent that writes the
-document: the title is the claim, the code only clears up what the title leaves
-open. `judge` reads the document and never your test code.
+documents: the title is the claim, the code only clears up what the title leaves
+open. `judge` reads the documents and never your test code.
 
 **File-level** — at the top of the file, before the imports:
 
@@ -115,7 +126,7 @@ open. `judge` reads the document and never your test code.
 | `// @qa-scenario: ACTIVE` | yes      | Scenario id. A file without it is invisible to `spec`.            |
 | `// @qa-page: billing`    | no       | Page id override for a file outside the page's spec dir.          |
 | `// @qa-live-skip: true`  | no       | Exclude the file from live QA; its tests report `skip`.           |
-| `// @qa-always-run: true` | no       | Judge this scenario even when another one was selected.           |
+| `// @qa-always-run: true` | no       | Judge this scenario with every `judge --state=`.                  |
 
 **Test-level** — `// @qa-live-policy` is required on every test or an enclosing
 `test.describe`, and decides how far the judge may go on the live site:
@@ -134,8 +145,8 @@ open. `judge` reads the document and never your test code.
 file, describe, or test level.
 
 When fixtures are declared, `judge` checks that they are readable files, then
-asks the selected agent to upload them into isolated file inputs before account
-detection or judging. The runner compares the uploaded names, sizes, and SHA-256
+asks the selected agent to upload them into isolated file inputs before it reads the
+account or judges a test. The runner compares the uploaded names, sizes, and SHA-256
 hashes with the local files. A missing file, unsupported adapter, unavailable
 upload tool, or failed upload stops the run as an environment error, without
 producing a product verdict or retrying the judge. This requires a `cdp-attach`
@@ -175,9 +186,10 @@ fix arrives as a pull request you review.
 
 **Nothing in that loop can certify itself.** The agent has no staging
 credentials, so it cannot run `judge`. Merging its pull request closes no
-issue. The issue closes when the next scheduled run re-judges the deployed page
-and passes — an independent check, for free, because the tool that files the
-work is not the tool that does it. It still fixes nothing on its own.
+issue. The issue closes when scheduled runs re-judged the deployed page and every
+test it reports passed — an independent check, for free, because the tool that files
+the work is not the tool that does it. A pass on an account those tests are not for
+closes nothing. It still fixes nothing on its own.
 
 Same failures tonight means silence, so a comment always means something
 changed; a returning failure reopens the original thread; a flipping check is
@@ -192,17 +204,18 @@ Full walkthrough: [docs/how-to/close-the-loop.md](docs/how-to/close-the-loop.md)
 Sixteen commands. The pipeline is `spec`, `abstract-ai`, `judge`, `review`, and
 the optional notifiers `slack` and `issues`; `nightly` runs them over one page or
 every page. `spec-doc` is `spec` and `abstract-ai` in one step: run it after a test
-changes, then review the document. `login` gives the judge a session, `doctor` preflights the setup, and
-`show`, `report`, and `ack` triage what came back. `handoff` turns a verdict into
-a fix-planning task you can pipe into a coding agent. `demo` runs the whole
-pipeline offline. `benchmark` checks frozen verdict cases without a model:
+changes, then review the documents. `login` gives the judge a session, `doctor`
+preflights the setup, and `show`, `report`, and `ack` triage what came back.
+`handoff` turns a verdict into a fix-planning task you can pipe into a coding agent.
+`demo` runs the whole pipeline offline. `benchmark` asks a model about recorded
+screens whose right answer is known, before you trust it with your own pages:
 
 ```bash
-npm run qa:benchmark -- --repeat=3 --output=benchmark.json
+npx playwright-spec-for-ai-agent benchmark --adapter=claude
 ```
 
-See [the benchmark guide](docs/how-to/benchmark.md) for evidence-only adapter
-comparisons and metric limits.
+See [the benchmark guide](docs/how-to/benchmark.md) for the recorded scores and
+what they do not say.
 
 Run `<command> --help` for its flags, or read
 [docs/reference/cli.md](docs/reference/cli.md) for the full reference.
@@ -238,7 +251,7 @@ npm install -g agent-browser   # the browser command Claude and Codex drive
 export QA_AI_ADAPTER=claude    # or codex, on macOS
 
 npx playwright-spec-for-ai-agent doctor --page=dashboard
-npx playwright-spec-for-ai-agent spec-doc --page=dashboard   # review and commit the document
+npx playwright-spec-for-ai-agent spec-doc --page=dashboard   # review and commit the documents
 npx playwright-spec-for-ai-agent judge --page=dashboard
 ```
 
@@ -286,7 +299,7 @@ npx playwright-spec-for-ai-agent judge --page=dashboard \
 Context metadata only after observing the configured success condition and
 completing session release. At least one success condition is required; both
 must match when both are supplied. `judge` rechecks the saved condition and
-uses one remote session for account-state detection and judgment.
+uses one remote session to read the account and to judge.
 
 The remote path isolates synchronous agents in a child process to keep CDP
 responsive, redacts provider secrets from surfaced text, and cleans up allocated
@@ -337,7 +350,8 @@ Other tools are summarised briefly from their stated purpose — check their own
   accounts. See [Browserbase safety limits](docs/how-to/browserbase.md#evidence-and-safety-limits).
 - **Origin pinning.** `allowedOrigins` defaults to the staging origin; a navigation
   off it floors the verdict at `fail` with cause `HARNESS_DEFECT`. On a read-only
-  plan, non-GET requests are treated the same.
+  plan, a non-GET request floors it at `manual_review`. A redirect that the site's own
+  server sends is recorded, not stopped.
 - **Guard coverage depends on the browser path.** Browserbase and attached remote
   contexts do not provide the local runner's origin/mutation enforcement or HAR.
   A read-only prompt is not a security boundary. Use server-side read-only roles

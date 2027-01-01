@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * spec-doc — read the page's Playwright tests and bring its spec document up to
+ * spec-doc — read the page's Playwright tests and bring its spec documents up to
  * date: `spec` followed by `abstract-ai`.
  *
  * Usage:
@@ -11,11 +11,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runMain } from "./errors.mjs";
 import { run as readTests } from "./extract-page-e2e-spec.mjs";
-import { run as writeDocument } from "./run-hermes-spec-abstractor.mjs";
+import { run as writeDocuments } from "./run-hermes-spec-abstractor.mjs";
 
 export async function run(argv) {
   await readTests(argv);
-  await writeDocument(argv);
+  await writeDocuments(argv);
 }
 
 const isDirectRun =

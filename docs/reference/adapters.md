@@ -103,7 +103,7 @@ session can reach is therefore fixed before it starts:
 
 | Limit         | `claude`                                                              | `codex`                                                                                     |
 | ------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Commands      | Three scripts of this package: `qa-browser.mjs`, `qa-checkpoint.mjs`, and `qa-upload-fixture.mjs`. Everything else is refused. | Any command, inside Codex's sandbox. |
+| Commands      | Four scripts of this package: `qa-browser.mjs`, `qa-checkpoint.mjs`, `qa-upload-fixture.mjs`, and `qa-read-document.mjs`. Everything else is refused. | Any command, inside Codex's sandbox. |
 | Files         | None: no file tool is on.                                             | Reads the system files, `node`, `agent-browser`, and this package's `scripts/`. The home folder and the project stay closed. Writes only to a throwaway folder. |
 | Network       | Only through the browser command.                                     | None. Only the runner's own socket folder is open.                                          |
 | Browser       | Looking, moving, and acting on the page. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
@@ -258,8 +258,8 @@ what `demo` and the pipeline tests run on.
 | ----------------- | ------- | ------------------------------------------------------------------------------------ |
 | `QA_FIXTURE_DIR`  | unset   | Directory of `abstract.json`, `judge.json`, `review.json` replayed instead of the built-ins. |
 
-The stage is inferred from the keys the caller required: `livePlan` → abstract,
-`criteria` or `overallReview` → review, otherwise judge. `QA_FIXTURE_DIR` is
+The stage is inferred from the keys the caller required: `livePlan` or `documents`
+→ abstract, `criteria` or `overallReview` → review, otherwise judge. `QA_FIXTURE_DIR` is
 per-stage — a missing `<stage>.json` falls back to that stage's built-in
 fixture, so you can pin only the stage you care about. A `QA_FIXTURE_DIR` that
 does not exist at all is an environment error.
@@ -270,9 +270,9 @@ bundled demo:
 
 | Stage      | Built-in output                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `abstract` | One `livePlan` block per real scenario/test parsed from the prompt's `## Payload` JSON. With no parseable payload, one block that names no test.                     |
+| `abstract` | One `livePlan` block per real scenario/test parsed from the prompt's `## Payload` JSON, and `Read when: always` for every document. With no parseable payload, one block that names no test. |
 | `judge`    | `status: "manual_review"`, `cause: "HARNESS_DEFECT"`, summary `Fixture adapter output — nothing was browsed or verified. Not a real verdict.` One check per `### <scenario> — <title>` heading found in the prompt, each `manual_review` with `confidence: "low"` and no evidence refs. |
-| `review`   | `overallReview: "flagged"`, echoing the `packetSha256` found in the prompt so the packet-digest gate sees the packet it reviewed.                                    |
+| `review`   | `overallReview: "flagged"` with a `concern` on every criterion and no second look at any answer, echoing the `packetSha256` found in the prompt so the packet-digest gate sees the packet it reviewed. |
 
 An offline run therefore can never be mistaken for a green verdict, and the
 echoed titles exercise the real coverage gate instead of tripping it.
@@ -298,10 +298,10 @@ Any field a backend omits falls back to the default below.
 | ------------------------ | --------------------- | ------------------------- | --------------------------------------------------------------------------------------------- |
 | `auth`                   | one of three literals | `"credentials-in-prompt"` | `judge`, to pick the session path; `doctor`, to print it.                                       |
 | `supportsMaxTurns`       | boolean               | `false`                   | `judge`: `false` passes `maxTurns: null` and skips the computed turn budget entirely.           |
-| `supportsToolsetDisable` | boolean               | `false`                   | Nothing. Descriptive only — the `hermes` adapter disables its own toolsets without reading it.  |
+| `supportsToolsetDisable` | boolean               | `false`                   | `benchmark`, to record whether the model had tools (`toolsDisabled`). The `hermes` adapter disables its own toolsets without reading it. |
 | `supportsVideo`          | boolean               | `false`                   | `doctor`, to print `video=…`. Recording itself is gated by `QA_RECORD_VIDEO` plus a runner-launched browser, not by this field. |
 | `blocksEventLoop`        | boolean               | `true`                    | Local `judge`: `false` runs the adapter in this process with the live request guards on. |
-| `browserTools`           | boolean               | `false`                   | `judge`: `true`, together with `auth: "cdp-attach"`, gives the agent the runner's checkpoint and upload tools, and runs a blocking adapter in a child process so that the live request guards work. |
+| `browserTools`           | boolean               | `false`                   | `judge`: `true`, together with `auth: "cdp-attach"`, gives the agent the runner's checkpoint, upload, and document tools, and runs a blocking adapter in a child process so that the live request guards work. |
 
 For the local provider, `blocksEventLoop` and `browserTools` decide who watches
 the requests. A `spawnSync` adapter freezes its process for the whole agent run,
@@ -322,6 +322,17 @@ Browserbase runs the agent in an isolated process, keeping the owning CDP
 connection responsive even when the adapter blocks. It does not enable local
 request guards or local HAR capture on the remote context. See
 [Browserbase evidence and safety limits](../how-to/browserbase.md#evidence-and-safety-limits).
+
+### Who can read the account
+
+`judge` leaves a test out only when the runner itself captured the screen that says
+why. How much it can capture depends on the adapter:
+
+| Adapter                                               | What the session that reads the account gets                          |
+| ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| `claude`, `codex`, `hermes`, `exec` with `cdp-attach` | The list of spec documents. It opens those it needs (`qa_read_document`), and every page it quotes is captured. |
+| `stagehand` and other `cdp-attach` adapters without `browserTools` | All spec documents in the prompt. Only the page the session ends on is captured, so fewer tests can be left out. With Browserbase none is, as in the next row. |
+| `aside`, `fixture`, `exec` without `cdp-attach`, and every adapter under `--credentials-in-prompt` | No session: the runner does not see the browser. Every test is judged, unless `--state=` chooses them. |
 
 ### What `auth` selects
 
@@ -368,6 +379,7 @@ raise.
 | `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
 | `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
+| `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |
 | `<Adapter> timed out after <n>ms.`                              | 3    | Wall-clock bound hit.                                       |
 | `<Adapter> did not return valid JSON (required: …).`            | 4    | The CLI ran but its output is unusable.                     |
 
@@ -380,7 +392,7 @@ in [Troubleshooting](../troubleshooting.md).
   changing `QA_AI_ADAPTER` mid-process re-imports.
 - `runAgent` is synchronous. An adapter whose `run` returns a Promise works
   through `runAgentAsync`, which every pipeline stage uses.
-- `supportsToolsetDisable` is declared but unread; do not rely on it to change
+- `supportsToolsetDisable` only describes an adapter; do not rely on it to change
   behaviour.
 - `aside`, `claude`, and `codex` ignore `maxTurns` entirely.
 

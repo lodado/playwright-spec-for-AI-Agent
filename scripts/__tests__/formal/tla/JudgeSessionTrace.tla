@@ -1,20 +1,23 @@
 ------------------------- MODULE JudgeSessionTrace -------------------------
 (* Is a recorded run of the real code a behaviour of JudgeSession?          *)
-(* `Trace` is what record-runs.mjs saw from outside, one entry per change.  *)
-(* The model may take steps nobody can see in between. TLC reports          *)
-(* `NotYetReplayed` as violated exactly when it can follow the whole trace. *)
+(* `Kind` is what the run was started for, and `Trace` what record-runs.mjs *)
+(* saw from outside, one entry per change. The model may take steps nobody  *)
+(* can see in between. TLC reports `NotYetReplayed` as violated exactly     *)
+(* when it can follow the whole trace.                                      *)
 EXTENDS JudgeSession, Sequences, RecordedRun
 
 VARIABLES seen, agents
 
 Profiles(open) == {b.profile : b \in open}
 
-Look(open, srv, dir, count, how) ==
-  [browsers |-> Profiles(open), server |-> srv, workspace |-> dir, agents |-> count, outcome |-> how]
+(* How many tests the run was about shows once it has a verdict. *)
+Look(open, srv, dir, count, how, tests) ==
+  [browsers |-> Profiles(open), server |-> srv, workspace |-> dir, agents |-> count, outcome |-> how,
+   chosen |-> IF how \in {"judged", "kept"} THEN Cardinality(tests) ELSE 0]
 
-Now == Look(browsers, server, folder, agents, outcome)
+Now == Look(browsers, server, folder, agents, outcome, chosen)
 
-TraceInit == Init /\ seen = 1 /\ agents = 0 /\ Now = Trace[1]
+TraceInit == Init /\ setup = Kind /\ seen = 1 /\ agents = 0 /\ Now = Trace[1]
 
 TraceNext ==
   /\ Next

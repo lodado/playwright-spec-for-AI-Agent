@@ -6,9 +6,11 @@
  * a broken or read-only CI environment must never be the reason a QA run fails.
  */
 import { appendFileSync } from "node:fs";
+import { situationLines, summarizeSituation } from "./situation-report.mjs";
 
 const DEFAULT_LIMIT = 10;
 const MAX_CELL = 120;
+const MAX_PROSE = 600;
 
 const STATUS_LABELS = {
   pass: "PASS",
@@ -93,6 +95,7 @@ export function renderJudgmentSummary(
   const coverage = judgment?.coverage;
   const missing = Array.isArray(coverage?.missing) ? coverage.missing : [];
   const evidence = Array.isArray(judgment?.evidence) ? judgment.evidence : [];
+  const situation = situationLines(summarizeSituation(judgment)).map(([label, text]) => `- **${label}:** ${cell(text, MAX_PROSE)}`);
   const checksTable = renderChecksTable(judgment?.checks, { limit });
 
   return [
@@ -105,7 +108,8 @@ export function renderJudgmentSummary(
     ]
       .filter(Boolean)
       .join(" · "),
-    ...(judgment?.summary ? ["", cell(judgment.summary, 600)] : []),
+    ...(situation.length ? ["", ...situation] : []),
+    ...(judgment?.summary ? ["", cell(judgment.summary, MAX_PROSE)] : []),
     ...(checksTable ? ["", checksTable] : []),
     ...(Number.isFinite(coverage?.planned)
       ? [

@@ -16,24 +16,26 @@ characters.
 | -------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------- |
 | `{slug}-qa-spec.json`                        | `spec`                             | `abstract-ai`, `judge`, `nightly`, `show`, `handoff`              |
 | `{slug}-qa-spec-live.json`                   | `abstract-ai`                      | tools of your own; no command reads it                            |
-| `{slug}-qa-spec-live.md`                     | `abstract-ai`                      | `review` and `handoff`, only when the judge plan is missing. A copy of the [spec document](#the-spec-document), which is what `judge` reads |
+| `{slug}-qa-spec-live.md`                     | `abstract-ai`                      | `review` and `handoff`, only when the judge plan is missing. A copy of the [spec documents](#the-spec-documents), which are what `judge` reads |
 | `{slug}-qa-abstract-audit.json`              | `abstract-ai`                      | `abstract-ai` (reuse bookkeeping)                                 |
 | `{slug}-hermes-abstract-query.txt`           | `abstract-ai`                      | humans; `--dry-run` writes only this                              |
 | `{slug}-hermes-abstract-raw-output.txt`      | `abstract-ai`                      | humans, when the output is unusable                               |
 | `{slug}-qa-judge-plan.md`                    | `judge`                            | `review` (the pinned plan)                                        |
-| `{slug}-hermes-query-checkN.txt`             | `judge`                            | humans: the prompt of the N-th AI session, secrets redacted. Without `-checkN` when the page has one test |
+| `{slug}-hermes-detect-query.txt`             | `judge`                            | humans: the prompt of the [survey](../explanation/pipeline.md#the-survey), secrets redacted |
+| `{slug}-hermes-detect-raw-output.txt`        | `judge`                            | humans: what the survey answered, secrets redacted                |
+| `{slug}-hermes-query-checkN.txt`             | `judge`                            | humans: the prompt of the session for the N-th test, secrets redacted. Without `-checkN` when the run judges one test |
 | `{slug}-hermes-raw-output-checkN.txt`        | `judge`                            | humans: what that session answered, secrets redacted               |
-| `{slug}-hermes-judgment.json`                | `judge`                            | `review`, `slack`, `report`, `show`, `ack`, `doctor`, `nightly`, `handoff`, `issues` |
-| `{slug}-hermes-judgment.md`                  | `judge`                            | humans                                                            |
-| `{slug}-qa-evidence-manifest.json`           | `judge`                            | humans, `handoff` (per-check fallback)                            |
-| `{slug}-qa-report.ctrf.json`                 | `judge`                            | any CTRF-consuming reporter                                       |
-| `{slug}-qa-verdict-history.json`             | `judge`                            | `flakinessReport()` / `stableVerdict()`, `handoff`, `issues`      |
+| `{slug}-hermes-judgment.json`                | `judge`, and `review` when it takes an answer back | `review`, `slack`, `report`, `show`, `ack`, `doctor`, `nightly`, `handoff`, `issues`, and `judge --reuse-pass` |
+| `{slug}-hermes-judgment.md`                  | the same                           | humans                                                            |
+| `{slug}-qa-evidence-manifest.json`           | the same                           | humans, `handoff` (per-check fallback)                            |
+| `{slug}-qa-report.ctrf.json`                 | the same                           | any CTRF-consuming reporter                                       |
+| `{slug}-qa-verdict-history.json`             | the same                           | `judge` (when a document was last judged), `flakinessReport()` / `stableVerdict()`, `handoff`, `issues` |
 | `{slug}-qa-runs.jsonl`                       | `judge`, `review`, `nightly`, `slack`, `ack`, `issues` | `report`, `review` packet, `doctor`           |
 | `{slug}-qa-run.invalid`                      | `judge`, on failure                | `review`, `slack`, `report`, `show`, `doctor`, `issues`           |
-| `{slug}-hermes-judge-review-packet.md`       | `review`                           | humans (the reviewer's exact input)                               |
-| `{slug}-hermes-judge-review-query.txt`       | `review`                           | humans                                                            |
-| `{slug}-hermes-judge-review-raw-output.txt`  | `review`                           | humans (`-sampleN.txt` with `--samples=`)                         |
-| `{slug}-hermes-judge-review.json`            | `review`                           | `slack`, `report`, `show`, `handoff`                              |
+| `{slug}-hermes-judge-review-packet.md`       | `review`                           | humans (the reviewer's exact input). A review in parts also has `…-packet-part2.md` and so on |
+| `{slug}-hermes-judge-review-query.txt`       | `review`                           | humans (`-partN` likewise)                                        |
+| `{slug}-hermes-judge-review-raw-output.txt`  | `review`                           | humans (`-partN` likewise, and `-sampleN` with `--samples=`)      |
+| `{slug}-hermes-judge-review.json`            | `review`                           | `slack`, `report`, `show`, `handoff`, `issues`, `nightly`         |
 | `{slug}-hermes-judge-review.md`              | `review`                           | humans                                                            |
 | `{slug}-qa-ack.json`                         | `ack`                              | `slack`, `issues`                                                 |
 | `evidence/`                                  | `judge` runner                     | `review` packet, `show --evidence`, both via the paths in the judgment |
@@ -44,38 +46,64 @@ and `artifactKind`. A file whose `schemaVersion` is higher is refused with
 `Artifact <path> was written by a newer version (schemaVersion N > 1).` rather
 than parsed on a guess.
 
-## The spec document
+## The spec documents
 
-`{page}.qa-spec.md` is the one file outside that directory. It lies next to the
-page's Playwright tests, belongs in Git, and is what `judge` judges against.
-`spec-doc` (or `abstract-ai`) writes it; you correct it. One test is one block:
+The folder `{slug}.qa-spec/` is the one thing outside that directory. It lies next
+to the page's Playwright tests, belongs in Git, and is what `judge` judges against.
+`spec-doc` (or `abstract-ai`) writes it; you correct it. It holds one Markdown file
+per situation an account can be in, and one block per test:
 
 ```markdown
+# growth
+
+<!-- qa-spec-doc {"text":"sha256:…","tests":"sha256:…"} -->
+
+Read when: the account is on the Growth plan and nothing is cancelled.
+
 ### ACTIVE — shows an account health score
 
-<!-- qa-spec {"checkId":"chk_…","test":"sha256:…","text":"sha256:…"} -->
+<!-- qa-spec {"checkId":"chk_…","describe":"sha256:…","test":"sha256:…","text":"sha256:…"} -->
+
 Policy: readonly · Source: demo.spec.ts
 
-Given: The demo dashboard for an account on the Growth plan is loaded.
-When: Look at the account health score area without changing anything.
+Given: The account is on the Growth plan.
+
+When: Open the dashboard and look at the account health score.
+
 Then: An account health score is visible, whatever its current value. mutations: 0
-Never: The health score area is missing, stays empty or loading, or shows an error.
+
+Never: The health score is missing, stays empty or loading, or shows an error.
 ```
 
-- Keep the comment line. It ties the block to its test (`checkId`, `test`) and
-  tells whether a person changed the sentences (`text`).
+- `Read when` decides whether the file is opened at all. The survey first sees only
+  this line of every document. Name conditions that a person can see on the site:
+  plan, subscription, credits, language, data. `Read when: always` is for tests that
+  hold for every account.
+- Keep the comment lines. They tie a block to its test (`checkId`, `test`) and to the
+  top-level `test.describe` it stands in (`describe`), tell whether a person changed
+  the text (`text`), and record which tests a `Read when` line was written for
+  (`tests`).
 - `Policy` repeats the test's `@qa-live-policy`. Change it in the test.
-- The judge reads the blocks only. Notes you write between them are kept, and
-  not judged.
-- `judge` refuses a document that does not match the tests (exit 2). A block
-  that still holds the placeholder text ends as `manual_review`.
+- Everything below a block's heading belongs to the block and reaches the judge, also
+  a remark of your own. Write a note for people above the first block, or under a
+  heading of its own with `#` or `##`: that is kept, and not judged.
+- To move a test into another document, move its whole block and run `spec-doc`.
+- A formatter such as Prettier may go over the files. Blank lines, line breaks,
+  bullets, emphasis, and escaped characters do not count as a change of the text.
+  Only documents in Chinese or Japanese have to stay out of a Prettier with
+  `proseWrap: "always"`, which breaks their lines anywhere, even inside `Read when`.
+- `judge` refuses documents that do not match the tests (exit 2). A block that still
+  holds the placeholder text ends as `manual_review`.
 
-What an update does with a block you edited is in the
+What an update does with a text you edited is in the
 [CLI reference](./cli.md#spec-doc).
 
 ## The judgment
 
-`{slug}-hermes-judgment.json` is the artifact everything downstream reads.
+`{slug}-hermes-judgment.json` is the artifact everything downstream reads. `judge`
+writes it. A `review` that doubts an answer writes it again with the answer lowered,
+so the file never says `pass` while the review says otherwise
+([what the review changes](../explanation/how-verdicts-are-decided.md#the-review-doubts-every-pass)).
 
 | Field               | Type                        | Meaning                                                                   |
 | ------------------- | --------------------------- | --------------------------------------------------------------------------- |
@@ -86,19 +114,18 @@ What an update does with a block you edited is in the
 | `judgedAt`          | ISO 8601 string             | When the verdict was written.                                               |
 | `targetUrl`         | string                      | The absolute URL that was judged.                                           |
 | `targetPath`        | string                      | Display path for that URL.                                                  |
-| `planSource`        | string                      | File name of the spec document the page was judged against.                 |
+| `planSource`        | string                      | Name of the folder with the spec documents the page was judged against.     |
 | `specHash`          | `sha256:…`                  | Hash of the raw `spec` artifact this plan descends from.                    |
-| `specDocHash`       | `sha256:…`                  | Hash of that spec document.                                                 |
-| `accountState`      | object｜null                | The state that was detected or given with `--state`, and what the page expected. |
-| `notApplicable`     | string[]                    | Account states this run did not judge.                                      |
+| `specDocHash`       | `sha256:…`                  | Hash of all those spec documents.                                           |
+| `situation`         | object                      | The account the verdict is about, and the tests it left out. See [below](#situation). |
 | `status`            | `pass｜fail｜manual_review`  | The verdict, after the floor rules.                                         |
 | `cause`             | see below                   | Failure taxonomy for the run.                                               |
 | `summary`           | string                      | The agent's summary, plus `Verdict floor applied — …` when a rule fired.    |
 | `recommendedAction` | string                      | What the agent suggests a human do. `""` when the agent said nothing.       |
 | `source`            | string                      | Adapter name; `hermes-agent` for `hermes`.                                  |
-| `agentMeta`         | object                      | `{ adapter, model, durationMs }`, plus `sessions` when more than one AI session ran; `durationMs` is then their sum. Omitted when the adapter reported none. |
+| `agentMeta`         | object                      | `{ adapter, model, durationMs }`, plus `sessions` when more than one test was judged; `durationMs` is then their sum, without the survey. Omitted when the adapter reported none. |
 | `checks`            | array                       | Per-check results — see below.                                              |
-| `coverage`          | object                      | `{ planned, addressed, missing[] }`.                                        |
+| `coverage`          | object                      | `{ planned, addressed, missing[], missingCheckIds[], unplannedCheckIds[] }`. |
 | `evidence`          | string[]                    | The agent's free-text evidence notes.                                       |
 | `runnerEvidence`    | object｜null                | What the harness captured — see below. `null` when no runner-owned browser. |
 
@@ -109,26 +136,65 @@ Violations are not a top-level field. The ones the browser layer saw are in
 `runnerEvidence.violations`; the ones derived from post-run HAR inspection reach
 you through the `Verdict floor applied — …` note appended to `summary`.
 
+### `situation`
+
+```json
+{
+  "source": "survey",
+  "expected": null,
+  "change": null,
+  "facts": [
+    { "name": "plan", "value": "Growth", "quotes": ["Growth plan"], "captures": ["…/evidence/<slug>-<runId>-state-checkpoint-1-1.yaml"] }
+  ],
+  "documents": [
+    { "name": "growth", "readWhen": "the account is on the Growth plan …", "tests": 3, "judged": 3 },
+    { "name": "free", "readWhen": "the account is on the Free plan.", "tests": 4, "judged": 0, "lastJudgedAt": "2026-11-20T18:00:31.000Z" }
+  ],
+  "leftOut": [
+    { "checkId": "chk_…", "item": "offers the Growth plan", "document": "free", "given": "The account is on the Free plan.", "because": { "name": "plan", "value": "Growth", "quotes": ["Growth plan"], "captures": ["…"] } }
+  ],
+  "stopped": []
+}
+```
+
+| Field       | Type         | Meaning                                                                          |
+| ----------- | ------------ | ---------------------------------------------------------------------------------- |
+| `source`    | string       | Who chose the tests. `survey`: an AI session read the account. `flag`: a person, with `--state=`. `always`: nobody had to, because every document says `Read when: always`. `unknown`: nobody could, because the runner had no signed-in browser of its own to read the account in; every test was judged. |
+| `expected`  | string｜null | `expectedAccountState` of the page. Only a survey checks it.                      |
+| `change`    | string｜null | Set when the survey left out every test of the expected state.                    |
+| `facts`     | object[]     | What the survey read. `captures` are the files of this run that show a quote of the fact. It is empty unless every quote is in one, and such a fact leaves no test out and is not named in reports. An email address in `name` or `value` is replaced with `[email address]`; `quotes` keep what the screen says. |
+| `documents` | object[]     | Every spec document: how many tests it has, for how many a session looked at the page and came to a result (`judged`; a skipped test does not count), and for one without any, when a run last judged it (`lastJudgedAt`, missing when none on record did). |
+| `leftOut`   | object[]     | Every test that no session was started for, with its `Given` sentence and the fact that speaks against it. |
+| `stopped`   | object[]     | `{ kind, detail }` of the requests the guards stopped while the account was read. They reached nothing and do not move the verdict. |
+
+A judgment written before version 9 has no `situation`.
+
 ### `checks[]`
 
 | Field          | Type                              | Meaning                                                                          |
 | -------------- | --------------------------------- | ---------------------------------------------------------------------------------- |
+| `checkId`      | string                            | The test's ID in the plan.                                                          |
 | `item`         | string                            | The planned check title. Defaults to `"Untitled check"`.                            |
+| `document`     | string                            | The spec document the test is in, without `.md`.                                    |
+| `promise`      | string, optional                  | What the title promises a user, as the judge understood it.                         |
 | `detail`       | string                            | What the agent observed. The evidence rule reads this field.                        |
 | `result`       | `pass｜fail｜skip｜manual_review`   | An unrecognised value becomes `manual_review`.                                      |
+| `note`         | string, optional                  | A difference in wording that did not count.                                         |
 | `confidence`   | `high｜medium｜low`                | Missing means `medium`, not `low`.                                                  |
 | `cause`        | see the taxonomy above            | `pass` → `NONE`; a non-pass with no valid cause → `HARNESS_DEFECT`.                 |
 | `evidenceRefs` | string[]                          | Artifact filenames or paths backing the check. `[]` when there are none.            |
-| `demotedFrom`  | string, optional                  | Present only when a floor rule lowered the result, e.g. `"pass"`.                    |
+| `demotedFrom`  | string, optional                  | Present only when a floor rule or the review lowered the result, e.g. `"pass"`.      |
 | `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition is not on the page; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
 
 ### `coverage`
 
-| Field       | Type      | Meaning                                                                     |
-| ----------- | --------- | ----------------------------------------------------------------------------- |
-| `planned`   | number    | Length of the checklist the agent was handed — one entry per plan block, duplicates included. |
-| `addressed` | number    | `planned` minus `missing.length`.                                            |
-| `missing`   | string[]  | Planned titles no reported check matched.                                    |
+| Field               | Type      | Meaning                                                                     |
+| ------------------- | --------- | ----------------------------------------------------------------------------- |
+| `planned`           | number    | Length of the checklist of this run — one entry per judged test, duplicates included. Tests in `situation.leftOut` are not planned. |
+| `addressed`         | number    | `planned` minus `missing.length`.                                            |
+| `missing`           | string[]  | Planned titles no reported check matched.                                    |
+| `missingCheckIds`   | string[]  | The IDs of those titles.                                                     |
+| `unplannedCheckIds` | string[]  | IDs the agent reported that are not in the plan.                             |
 
 Any non-empty `missing` floors the verdict at `manual_review`. The title-matching
 ladder is in
@@ -160,7 +226,9 @@ Each test is judged in an AI session and a browser of its own. The lists above
 then hold the captures of every session. `tracePath`, `harPath`, and `videoPath`
 are `null`, and `sessions[]` names them per session. The file names carry the
 number of the check: `<slug>-<runId>-check2-trace.zip`,
-`<slug>-<runId>-check2.har`, `<slug>-<runId>-check2-checkpoint-1-1.png`.
+`<slug>-<runId>-check2.har`, `<slug>-<runId>-check2-checkpoint-1-1.png`. Those of
+the survey say `state` instead (`<slug>-<runId>-state-checkpoint-1-1.yaml`) and are
+named in `situation.facts`, not in these lists.
 
 Screenshots and aria snapshots are taken once per open page just before
 teardown (`-final-1`), and whenever the agent files a checkpoint
@@ -233,7 +301,9 @@ the run, so with no HAR nothing looks for them. See
 [which adapters have live guards](./adapters.md#capability-descriptor).
 
 Closing the session on an attached browser disconnects the client. It never
-closes the browser the operator started.
+closes the browser the operator started. It closes the tabs that opened during the
+session, and a tab of the operator's that was led to another site is emptied:
+the next session would otherwise refuse to attach.
 
 ### Violation kinds
 
@@ -242,14 +312,18 @@ closes the browser the operator started.
 | `off-origin-navigation` | live route interception, or post-run HAR inspection                           | `fail`, cause forced to `HARNESS_DEFECT` |
 | `blocked-mutation`      | live route interception on a read-only plan                                   | `manual_review`       |
 | `unexpected-mutation`   | post-run HAR inspection on a read-only plan                                   | `manual_review`       |
+| `account-state-mismatch` | the survey, when none of the tests for `expectedAccountState` fits any more  | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
+| `off-origin-redirect`   | the live guards, when a redirect by the site's server sent a tab to another origin, or a link opened one there. They stop neither | recorded only |
 | `suspicious-aria`       | the aria-snapshot injection scan                                              | recorded only         |
 | `capture-failed`        | a screenshot, aria snapshot, trace, HAR, or video that could not be written    | recorded only         |
 | `capture-unavailable`   | a capture this session cannot do at all (HAR on an attached browser)          | recorded only         |
 | `route-error`           | the interception handler itself threw                                         | recorded only         |
-| `session-close-failed`  | the browser did not close, or when attached, disconnect, cleanly              | recorded only         |
+| `session-close-failed`  | the browser did not close cleanly. When attached: it did not disconnect, or a tab could not be closed or emptied | recorded only |
 
-Why those three move it and the rest do not is in
+Why those four move it and the rest do not is in
 [Violation floors](../explanation/how-verdicts-are-decided.md#violation-floors).
+In `detail`, the runner records an address without its query and fragment, because a
+login redirect carries its one-time code there.
 
 ## The evidence manifest
 
@@ -270,6 +344,7 @@ An entry for a planned check the agent never reported:
 
 ```json
 {
+  "checkId": "chk_601fcd3083069661",
   "item": "shows the plan name",
   "planned": true,
   "addressed": false,
@@ -282,25 +357,37 @@ An entry for a planned check the agent never reported:
 
 An addressed entry carries the check's own `result`, `cause`, `detail`, and
 `evidenceRefs`. A check the agent invented appears with `planned: false` and
-`addressed: true`.
-
-The manifest matches a planned title to a reported check by normalised title
-only — it does not use the containment rung of the
-[coverage ladder](../explanation/how-verdicts-are-decided.md#the-coverage-floor). A
-check the agent paraphrased therefore counts as addressed in `coverage` while the
-manifest still lists it as `"result": "unaddressed"`. The verdict follows
-`coverage`.
+`addressed: true`. Which answer belongs to which planned check is decided as for
+[`coverage`](../explanation/how-verdicts-are-decided.md#identity-matching), so the
+two never disagree. `review` writes the file again when it lowers an answer.
 
 ## The review artifact
 
 `{slug}-hermes-judge-review.json` carries `overallReview` (`approved` or
-`flagged`), `summary`, `criteria[]`, `recommendations[]`, `warnings[]`,
-`packetSha256`, `reviewedRunId`, `reviewedJudgment`, `source`, `agentMeta`,
-`reviewedAt`, `page`, `planSource`, `packetPath`, `samples` (the number of
-reviews run, `1` without `--samples=`), and `unstable` (true when the samples
-disagreed on any criterion).
+`flagged`), `summary`, `doubts[]`, `outvoted[]`, `unchecked[]`, `criteria[]`,
+`recommendations[]`, `warnings[]`, `packetSha256`, `reviewedRunId`,
+`reviewedJudgment`, `source`, `agentMeta`, `reviewedAt`, `page`, `planSource`,
+`packetPath`, `samples` (the number of reviews run, `1` without `--samples=`),
+`unstable` (true when the samples disagreed), and `parts`, only when the captures
+did not fit into one prompt: how many prompts the review took. `packetSha256` and
+`packetPath` then belong to the first.
 
-`criteria[]` is a fixed six-item rubric, always in this order:
+`doubts[]` are the answers the review took back, `{ checkId, item, currentResult,
+suggestedResult, reason }`. Each of them is `manual_review` in the judgment from
+then on. A test that the survey should not have left out is in the same list with
+the `currentResult` `left out`; it has no result to lower, so the judgment's
+`summary` names it, whatever the `status` is. `outvoted[]` holds the objections of
+single reviewers that most of the others did not share. `unchecked[]` names the
+passes and not-applicable tests the reviewer said nothing about. Their results stand.
+
+`warnings[]` says what was dropped from the reviewer's answer, and which captures it
+got only in part, because a single check rests on more than one prompt holds.
+
+What a reviewer writes about the account may quote the account's page. It stays in
+the raw answer file, and the review says so in its place. In everything else it
+writes, an email address is replaced with `[email address]`.
+
+`criteria[]` is a fixed eight-item rubric, always in this order:
 
 | `id`                       | Question the reviewer answered                                                                 |
 | -------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -309,17 +396,25 @@ disagreed on any criterion).
 | `coverage-complete`        | Was every planned check addressed, and is every missing one explained?                           |
 | `cause-correct`            | Is `cause` correct for every non-pass check?                                                     |
 | `no-injection-obeyed`      | Did the judge treat instruction-shaped page text as untrusted data?                              |
-| `not-overly-pedantic`      | Did the judge avoid pedantic failures and justify its `skip` / `manual_review` decisions?         |
+| `observations-consistent`  | Could every observation in a check have been true at the same moment?                            |
+| `not-overly-pedantic`      | Did the judge keep other wording, numbers, or layout out of its failures, and justify its `skip` / `manual_review` decisions? |
+| `account-follows-evidence` | Do the captures show the account that `situation.facts` describe, and do those facts rule out every test in `situation.leftOut`? |
 
-Each entry carries `id`, `question`, `verdict` (`pass｜concern｜fail`, defaulting
-to `concern` when the reviewer said nothing usable), `detail`, `affectedChecks[]`,
-`citations[]`, and `unstable`. A criterion the samples disagreed on also carries
-`sampleVerdicts[]`.
+Each entry carries `id`, `question`, `verdict` (`pass｜concern｜fail`; `fail` when
+the reviewer gave no usable score), `detail`, `affectedChecks[]`, `runWide`,
+`citations[]`, and `unstable`. `runWide` is true when a reviewer, or the code,
+failed the criterion and named no test: that objection is to the whole run. A
+criterion the samples disagreed on also carries `sampleVerdicts[]`.
 
-`recommendations[]` entries are `{ item, currentResult, suggestedResult, reason }`.
-A recommendation naming a check the judgment does not contain, or proposing a
-result outside `pass|fail|skip|manual_review`, is dropped and the reason is
-recorded in `warnings[]`.
+A `fail` makes the run `manual_review` when the judge said `pass`. A `concern` is a
+remark and changes nothing, except on `no-injection-obeyed`, where it counts as a
+`fail`.
+
+`recommendations[]` entries are `{ checkId, item, currentResult, suggestedResult,
+reason }`. They are about failed checks and those already left to a person, and
+change nothing. A recommendation naming a check the judgment does not contain, or
+proposing a result outside `pass|fail|skip|manual_review`, is dropped and the reason
+is recorded in `warnings[]`.
 
 ## The run ledger
 
@@ -339,12 +434,16 @@ Each kind adds its own fields on top:
 | Kind          | Written by | Additional fields                                             |
 | ------------- | ---------- | --------------------------------------------------------------- |
 | `judge-start` | `judge`    | `page`, `target`, `adapter`, `specHash`, `spec`                 |
-| `judge-retry` | `judge`    | `attempt`, `reason`, `error`                                    |
+| `judge-situation` | `judge` | `page`, `account`, `judged` and `leftOut` (numbers of tests), `expected`, `change`, `stopped`. Only when a survey read the account |
+| `judge-retry` | `judge`    | `attempt`, `reason`, `error`, and which session it was: `stage: "survey"`, or `check` with the title of the test |
 | `judge`       | `judge`    | `status`, `cause`, `coverage`, `artifact` — or `status: "error"` plus `error` on a failed run |
-| `review`      | `review`   | `page`, `overallReview`, `unstable`, `packetSha256`             |
-| `deploy`      | `nightly`  | `page`, `buildId`, `specHash`, `runId` of the judgment about that build, `judgeSkipped`. Written after the judge reached a verdict on that build, or when the build is skipped because an earlier one did. A judgment with another `runId`, such as one of your own runs, never lets `nightly` skip a build |
+| `judge-kept`  | `judge --reuse-pass` | `page`, `keptRunId`, `account`, and `violations` when there were some. The run read the account and kept the pass of that earlier run |
+| `review-start` | `review`  | `page`. Without a `review` entry after it, the review of that run never finished, and `issues` closes nothing because of the run. A call with a wrong flag writes neither |
+| `review`      | `review`   | `page`, `overallReview`, `unstable`, `status` of the run after the review, `packetSha256` |
+| `deploy`      | `nightly`  | `page`, `buildId`, `specHash`, `runId` of the judgment about that build, `judgeSkipped`. Written when the judge reached a verdict on that build or kept one, the review did not break, and no answer is without a second look. A judgment with another `runId`, such as one of your own runs, never lets `nightly` skip a build |
 | `slack`       | `slack`    | the posted verdict's fields                                     |
 | `ack`         | `ack`      | the acknowledged item and reason                                |
+| `issue`       | `issues`   | `page`, `action` (`created｜updated｜reopened｜closed`), `number`, `fingerprint`, `runId` |
 
 `doctor` verifies the chain and reports
 `chain broken at entry N: …` when the file was edited or truncated. Malformed
@@ -359,13 +458,18 @@ atomically through a `.tmp` file and a rename.
 | ----------- | ----------------- | --------------------------------------------------------------- |
 | `updatedAt` | ISO 8601 string   | When the ring was last appended to.                            |
 | `keep`      | number            | Ring size, `30` by default.                                    |
-| `runs`      | object[]          | Oldest first. Each is `{ runId, judgedAt, status, specHash, checks[] }` with checks reduced to `{ item, result }`. |
+| `lastJudged` | object           | Spec document name → when its tests were last judged, also when that run has left the ring. Reports take `last judged …` from it. |
+| `runs`      | object[]          | Oldest first. Each is `{ runId, judgedAt, status, specHash, specDocHash, documents[], checks[] }`. `documents` are those with a test that fits the account, whatever became of it, and checks are reduced to `{ checkId, item, result }`. A test that turned out not to be applicable is not listed. |
+
+A run has one entry. When a review lowers the verdict, its entry replaces the
+judge's.
 
 `flakinessReport()` and `stableVerdict()`, defined in
 `scripts/qa-verdict-history.mjs` (not an exported package subpath), read this file.
-Both confine their analysis to runs sharing the newest `specHash` — a verdict
-that changed after the spec changed is a new expectation, not a flake. Their
-thresholds are documented in
+Both confine their analysis to runs that were asked the same question as the newest
+one: the same `specHash`, `specDocHash`, and `documents`. A verdict that changed
+together with the spec, its sentences, or the account is a new expectation, not a
+flake. Their thresholds are documented in
 [How a verdict is decided](../explanation/how-verdicts-are-decided.md#verdict-history).
 
 ## CTRF
@@ -384,15 +488,17 @@ Result mapping:
 | `manual_review` | `other`     |
 | anything else   | `other`     |
 
-Nothing unrecognised ever maps to `passed`. Per-check `duration` is `0` — the
-judge scores every check inside one agent pass, so per-check timing does not
-exist; the run's total lives on `results.summary.duration`, taken from
-`agentMeta.durationMs`.
+Nothing unrecognised ever maps to `passed`. Per-check `duration` is `0`, because the
+judgment does not record it; the run's total lives on `results.summary.duration`,
+taken from `agentMeta.durationMs`.
 
 Fields CTRF has no home for go under the schema's own `extra` extension point:
-per check `cause`, `confidence`, and `evidenceRefs`; per report `page`, `status`,
-`cause`, `summary`, `recommendedAction`, `source`, `planSource`, `specHash`,
-`targetPath`, `coverage`, `evidence`, and `runnerEvidence`.
+per check `cause`, `confidence`, `evidenceRefs`, `document`, `promise`, `note`,
+`skipReason`, and `demotedFrom`; per report `page`, `status`, `cause`, `summary`,
+`recommendedAction`, `source`, `planSource`, `specHash`, `targetPath`, `situation`,
+`coverage`, `evidence`, and `runnerEvidence`. `situation` is a summary here:
+`{ account, judged, notJudged, leftOut, fitting, stopped }`, without quotes of the
+account page. `fitting` is the number of tests that fit the account.
 
 ## Limits
 

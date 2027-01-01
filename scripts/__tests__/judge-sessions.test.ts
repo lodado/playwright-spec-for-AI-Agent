@@ -139,11 +139,22 @@ describe("decideSessions as a session that skipped its test", () => {
     expect(decideSessions([scorePasses(), blames], io).status).toBe("manual_review");
   });
 
-  it("to be manual_review when no test applied, because nothing was verified", () => {
+  it("to be manual_review about the spec when no test applied, whatever the sessions blame, because nothing was verified", () => {
     const decision = decideSessions([badgeSkipped("not-applicable"), badgeSkipped("not-applicable")], io);
 
-    expect(decision.status).toBe("manual_review");
+    expect(decision).toMatchObject({ status: "manual_review", cause: "SPEC_GAP" });
     expect(decision.summary).toContain("no check was executed");
+  });
+
+  it("to be no cause of what another session could not decide", () => {
+    const undecided = session(SCORE, { result: "manual_review", detail: "two cards show a score" }, { status: "manual_review" });
+    const wrongAccount = session(
+      BADGE,
+      { result: "skip", skipReason: "not-applicable", detail: 'the badge reads "Free plan"', cause: "ENVIRONMENT_DEFECT" },
+      { status: "manual_review", snapshot: "/e/free.yaml" },
+    );
+
+    expect(decideSessions([undecided, wrongAccount], io)).toMatchObject({ status: "manual_review", cause: "HARNESS_DEFECT" });
   });
 
   it("to be a skip that keeps its reason, and no reason on any other result", () => {
@@ -153,6 +164,39 @@ describe("decideSessions as a session that skipped its test", () => {
 
     expect(badge.skipReason).toBe("not-applicable");
     expect(score).not.toHaveProperty("skipReason");
+  });
+});
+
+describe("decideSessions as an answer that says how it read the title", () => {
+  it("to be that promise and the note beside the check, and neither when the agent gave none", () => {
+    const reads = session(SCORE, {
+      result: "pass", detail: 'the card reads "98%"', promise: " A user sees how healthy the account is.\n", note: "The label is new.",
+    });
+
+    const [score, badge] = decideSessions([reads, badgePasses()], io).checks as Check[];
+
+    expect(score).toMatchObject({ result: "pass", promise: "A user sees how healthy the account is.", note: "The label is new." });
+    expect(badge).not.toHaveProperty("promise");
+    expect(badge).not.toHaveProperty("note");
+  });
+});
+
+describe("decideSessions as a run with no test to judge", () => {
+  const judgedNothing = (violations: Array<{ kind: string, detail: string }> = []) => decideSessions([], { ...io, violations });
+
+  it("to be manual_review about the spec, because nothing shows that the page works", () => {
+    const decision = judgedNothing();
+
+    expect(decision).toMatchObject({ status: "manual_review", cause: "SPEC_GAP", checks: [], coverage: { planned: 0, addressed: 0 } });
+    expect(decision.summary).toMatch(/^No test was judged\./);
+  });
+
+  it.each([
+    ["off-origin-navigation", "fail", "HARNESS_DEFECT"],
+    ["blocked-mutation", "manual_review", "SPEC_GAP"],
+    ["account-state-mismatch", "manual_review", "ENVIRONMENT_DEFECT"],
+  ])("to still answer for what the run did before, here %s", (kind, status, cause) => {
+    expect(judgedNothing([{ kind, detail: "x" }])).toMatchObject({ status, cause });
   });
 });
 

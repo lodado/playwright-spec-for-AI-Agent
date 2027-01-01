@@ -92,13 +92,13 @@ for one page. Both accept the same account and URL keys.
 | `baseUrl`                    | string (URL)      | `https://your-staging-url.example.com` | in practice | Staging origin. `STAGING_QA_BASE_URL` and `--base-url=` win over it. The built-in default is a placeholder that validation rejects, so a live run needs a real value. |
 | `loginPath`                  | string            | `/login`               | no       | Login page path. `STAGING_QA_LOGIN_PATH` and `--login-path=` win.             |
 | `authRequired`               | boolean           | `true`                 | no       | `false` skips login entirely for that page.                                    |
-| `expectedAccountState`       | string            | `""`                   | no       | The `@qa-scenario` account state to judge against, for example `ACTIVE`. Uppercased. |
+| `accountPath`                | string (path or URL) | none                | no       | The page that shows which plan the QA account has. See [`accountPath`](#accountpath). |
+| `expectedAccountState`       | string            | `""`                   | no       | The `@qa-scenario` account state the page is meant to be tested in, for example `ACTIVE`. Uppercased. See [`expectedAccountState`](#expectedaccountstate). |
 | `expectedSubscriptionStatus` | string            | `""`                   | no       | Legacy alias of `expectedAccountState`. Still read.                            |
-| `expectedPlan`               | string            | `""`                   | no       | Plan label the scenarios assume.                                               |
-| `accountNotes`               | string            | `""`                   | no       | Free text forwarded verbatim into the agent prompt.                            |
+| `expectedPlan`, `accountNotes` | string          | `""`                   | no       | Accepted, but without effect: no prompt has them.                              |
 | `fixtures`                   | `{name: path}`    | `{}`                   | no       | Upload fixtures, repo-relative. Merged `fixtures` → `staging` → page.          |
 | `allowedOrigins`             | `string[] ｜ false` | the `baseUrl` origin | no       | Origins the browser layer may navigate to. See [`allowedOrigins`](#allowedorigins). |
-| `versionUrl`                 | string (URL)      | none                   | no       | Deploy-version endpoint `nightly` uses to skip an unchanged build.              |
+| `versionUrl`                 | string (URL)      | none                   | no       | Deploy-version endpoint, with which `nightly` recognises an unchanged build. See [`versionUrl`](#versionurl). |
 | `storageState`               | string (path)     | none                   | no       | Playwright storage state holding an existing session. See [`storageState`](#storagestate). |
 | `dashboardPath`              | string            | `/dashboard`           | no       | `staging` only. Default path used when building login context.                 |
 
@@ -119,6 +119,46 @@ A page that sets its own `baseUrl` does **not** inherit the global
 `allowedOrigins`. Otherwise a second app in a monorepo would be pinned to the
 first app's origin and every navigation would be blocked.
 
+### `accountPath`
+
+Before the first test, an AI session reads which plan and subscription the signed-in
+account has, and picks the tests that fit it. Without `accountPath` it looks for an
+account or billing page by following links. Name the page when that takes long or
+goes wrong:
+
+```js
+staging: {
+  accountPath: "/settings/billing",
+},
+```
+
+A path is resolved against the page's target URL. The result has to be on an
+[allowed origin](#allowedorigins), otherwise the run exits 2. When the page cannot be
+read, the session goes on without it. A page with `authRequired: false` has no
+account, so the key does nothing there.
+
+The session writes nothing, whatever the page's tests allow: with every built-in
+adapter, the runner stops its write requests and its navigations to other sites. A
+redirect by the site's own server and a link that opens a new tab are not stopped,
+only recorded. A rented browser (`--browser-provider=browserbase`) stops no request at
+all, so there only the prompt keeps the session from writing, and the run prints a
+warning about it.
+
+### `expectedAccountState`
+
+Unset, a run judges whatever account it finds. Set it when a page is meant to be
+tested in one state. The run still reads the account itself, and when none of the
+tests for that state fits it any more, because a trial ended for example, the run
+exits 3: the account is what has to be put right, not the product.
+
+Only a session that reads the account can notice that. A page whose spec documents
+all say `Read when: always` has no such session, and neither has a run with
+`--state=` or one without a signed-in browser of its own. Such a run prints that the
+expected state is not checked.
+
+To choose the tests by hand instead, pass
+[`judge --state=<scenario id>`](./cli.md#judge).
+
 ### `allowedOrigins`
 
 Defaults to the single origin derived from the effective `baseUrl`. Set an
@@ -127,9 +167,13 @@ placeholder or unparseable `baseUrl` yields an empty list, which means "no
 restriction" — pinning needs a real origin to pin to.
 
 What enforcement looks like depends on the adapter. Most get live request
-interception, and off-origin main-frame navigations are aborted; the rest get the
-same coverage from post-run HAR inspection. See
-[Adapters](./adapters.md#capability-descriptor).
+interception, and off-origin main-frame navigations are aborted; for the rest, the
+HAR is inspected after the run. See
+[Adapters](./adapters.md#capability-descriptor). Live interception does not abort a
+redirect that the site's own server answers with, or a link that opens another site
+in a new tab. The run records them as
+[`off-origin-redirect`](./artifacts.md#violation-kinds), which does not move the
+verdict. In the HAR they look like any other navigation, so there they fail the run.
 
 ### `versionUrl`
 
@@ -137,11 +181,20 @@ same coverage from post-run HAR inspection. See
 `buildId`, `build`, `version`, `commit`, `sha`, `revision` in a JSON body. A
 plain-text body is used as-is, truncated to 200 characters.
 
-When that build id matches the one an earlier `nightly` judged as **pass**, and
-neither the tests nor the spec document changed since, `judge` and `review` are
-skipped. A `judge` you ran by hand in between ends that: it may have judged
-another target. `--force-judge` overrides. An unreachable or non-OK endpoint judges anyway: the
-gate is a cost optimisation, never a block.
+When staging still runs the build of the last verdict, `judge` only reads the
+account, and keeps that verdict if all of these hold:
+
+- it is a **pass** for the same target, tests, and spec documents;
+- it passed every test that fits the account now. After a change of plan other tests
+  fit, and those are judged;
+- its review did not break and gave every answer a second look;
+- nothing was recorded against the run while it read the account, such as a tab that
+  ended up on another site. Requests that the guards stopped do not count.
+
+`review` is then skipped too, unless nobody reviewed that pass yet because of
+`--review-on=`. A `judge` you ran by hand in between ends that: nobody
+knows which build it judged. `--force-judge` overrides. An unreachable or non-OK
+endpoint judges anyway: the gate is a cost optimisation, never a block.
 
 ### `storageState`
 
@@ -218,12 +271,13 @@ the names reach a spec file.
 | Key          | Type     | Default | Required | Payload                                    |
 | ------------ | -------- | ------- | -------- | -------------------------------------------- |
 | `onJudgment` | function | none    | no       | `{ page, judgment, paths, target }`        |
-| `onReview`   | function | none    | no       | `{ page, review, paths, packetPath }`      |
+| `onReview`   | function | none    | no       | `{ page, review, judgment, paths, packetPath }`. `judgment` is the one after the review, which may be lower than what `onJudgment` got. |
 
 ```js
 hooks: {
   onJudgment: ({ page, judgment }) => console.log(`[qa] ${page}: ${judgment.status}`),
-  onReview: ({ page, review }) => console.log(`[qa] ${page} review: ${review.overallReview}`),
+  onReview: ({ page, review, judgment }) =>
+    console.log(`[qa] ${page} review: ${review.overallReview}, verdict ${judgment.status}`),
 }
 ```
 
@@ -243,8 +297,7 @@ notify, but it can never change what the run decided.
 | `STAGING_QA_AUTH_REQUIRED`                | `false`/`0`/`no`/`n`/`off` skips login; `true`/`1`/`yes`/`y`/`on` requires it |
 | `STAGING_QA_EXPECTED_ACCOUNT_STATE`       | expected `@qa-scenario` account state                                      |
 | `STAGING_QA_EXPECTED_SUBSCRIPTION_STATUS` | legacy alias of the above                                                  |
-| `STAGING_QA_EXPECTED_PLAN`                | expected plan label                                                        |
-| `STAGING_QA_ACCOUNT_NOTES`                | free-text note forwarded to the prompt                                     |
+| `STAGING_QA_EXPECTED_PLAN`, `STAGING_QA_ACCOUNT_NOTES` | accepted, but without effect                                  |
 | `QA_STRICT_CONFIG=1`                      | same as `--strict-config`                                                  |
 | `QA_OUTPUT_DIR`                           | output directory for every page                                            |
 | `DASHBOARD_QA_OUTPUT_DIR`                 | output directory for the `dashboard` page only                             |
@@ -255,7 +308,7 @@ notify, but it can never change what the run decided.
 | `BROWSERBASE_API_KEY` / `BROWSERBASE_PROJECT_ID` | private Browserbase API credentials and project scope |
 | `QA_BROWSERBASE_PROFILE` | Context account profile, default `default`, scoped to project and site origin |
 | `QA_BROWSERBASE_TIMEOUT_SECONDS` | remote session timeout, default `600`, range `60..21600` |
-| `QA_JUDGE_MAX_TURNS`                      | override the turn budget of one judge session (otherwise 20 for its one test). Read only by adapters with `supportsMaxTurns` |
+| `QA_JUDGE_MAX_TURNS`                      | override the turn budget of one judge session (otherwise 20 for its one test). The session that reads the account always has 40. Read only by adapters with `supportsMaxTurns` |
 | `QA_RECORD_VIDEO`                         | any non-empty value records webm — runner-launched browser only            |
 | `QA_FIXTURE_DIR`                          | directory of per-stage `<stage>.json` responses for the `fixture` adapter  |
 | `QA_AGENT_CMD`                            | agent CLI for the `exec` adapter                                           |
@@ -275,7 +328,7 @@ notify, but it can never change what the run decided.
 | `BROWSER_CDP_URL`                         | set by `judge` for the agent; do not set it yourself                       |
 | `SLACK_WEBHOOK_URL`                       | required by `slack`                                                        |
 | `CI=true` or `CI=1`                       | no interactive prompts; any other value is ignored                         |
-| `GITHUB_STEP_SUMMARY`                     | when set, `judge` and `report` append markdown to it                       |
+| `GITHUB_STEP_SUMMARY`                     | when set, `judge`, `review`, and `report` append markdown to it            |
 | `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` | build the Slack "GitHub Actions" run link                  |
 | `USER`                                    | default `--by=` for `ack`                                                  |
 
@@ -329,9 +382,7 @@ export default defineConfig({
     baseUrl: "https://staging.acme.dev",
     loginPath: "/login",
     authRequired: true,
-    expectedAccountState: "INACTIVE",
-    expectedPlan: "BASIC",
-    accountNotes: "QA account on staging — do not mutate billing",
+    accountPath: "/settings/billing",
     allowedOrigins: ["https://staging.acme.dev", "https://cdn.acme.dev"],
     versionUrl: "https://staging.acme.dev/version.json",
     storageState: "playwright/.auth/user.json",
