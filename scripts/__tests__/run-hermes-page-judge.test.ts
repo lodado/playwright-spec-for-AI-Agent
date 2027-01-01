@@ -1279,6 +1279,7 @@ describe("a page whose tests depend on the account", () => {
       const stopped = [
         { kind: "off-origin-navigation", detail: "https://billing.test/" },
         { kind: "blocked-mutation", detail: "POST /api/cancel" },
+        { kind: "blocked-off-site-mutation", detail: "POST https://statistics.test/collect" },
       ];
       violations = [...stopped, stopped[1]];
       breakOnce();

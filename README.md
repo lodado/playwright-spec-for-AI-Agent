@@ -350,8 +350,9 @@ Other tools are summarised briefly from their stated purpose — check their own
   accounts. See [Browserbase safety limits](docs/how-to/browserbase.md#evidence-and-safety-limits).
 - **Origin pinning.** `allowedOrigins` defaults to the staging origin; a navigation
   off it floors the verdict at `fail` with cause `HARNESS_DEFECT`. On a read-only
-  plan, a non-GET request floors it at `manual_review`. A redirect that the site's own
-  server sends is recorded, not stopped.
+  plan every non-GET request is stopped. One to the product floors the verdict at
+  `manual_review`; one to another site, such as a statistics service, is only recorded.
+  A redirect that the site's own server sends is recorded, not stopped.
 - **Guard coverage depends on the browser path.** Browserbase and attached remote
   contexts do not provide the local runner's origin/mutation enforcement or HAR.
   A read-only prompt is not a security boundary. Use server-side read-only roles

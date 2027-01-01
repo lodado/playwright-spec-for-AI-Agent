@@ -488,8 +488,9 @@ export function analyzeHarViolations(
  *   reports about the target can be trusted -> `fail`, cause HARNESS_DEFECT.
  * - unexpected-mutation / blocked-mutation: a write landed on a read-only plan,
  *   so staging state may have changed -> `manual_review` for a human.
- * Any other kind (capture-failed, route-error) is recorded but does not move
- * the verdict: a missing screenshot is not a product signal.
+ * Any other kind (capture-failed, blocked-off-site-mutation) is recorded but does
+ * not move the verdict: neither a missing screenshot nor stopped statistics are a
+ * product signal.
  */
 export function violationFloor(kind) {
   if (kind === "off-origin-navigation") return "fail";

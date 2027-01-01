@@ -316,7 +316,8 @@ the next session would otherwise refuse to attach.
 | Kind                    | Written by                                                                  | Moves the verdict to  |
 | ----------------------- | ----------------------------------------------------------------------------- | --------------------- |
 | `off-origin-navigation` | live route interception, or post-run HAR inspection                           | `fail`, cause forced to `HARNESS_DEFECT` |
-| `blocked-mutation`      | live route interception on a read-only plan                                   | `manual_review`       |
+| `blocked-mutation`      | live route interception on a read-only plan, for a write to the product       | `manual_review`       |
+| `blocked-off-site-mutation` | the same, for a write to another site, such as a statistics service      | recorded only         |
 | `unexpected-mutation`   | post-run HAR inspection on a read-only plan                                   | `manual_review`       |
 | `account-state-mismatch` | the survey, when none of the tests for `expectedAccountState` fits any more  | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
 | `off-origin-redirect`   | the live guards, when a redirect by the site's server sent a tab to another origin, or a link opened one there. They stop neither | recorded only |

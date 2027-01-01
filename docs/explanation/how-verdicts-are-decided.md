@@ -276,13 +276,22 @@ the runner-owned Playwright context, so the audited party cannot suppress them.
 | `off-origin-navigation` | `fail`, cause forced to `HARNESS_DEFECT` |
 | `unexpected-mutation` / `blocked-mutation` | `manual_review` |
 | `account-state-mismatch` | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
-| `off-origin-redirect`, `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
+| `off-origin-redirect`, `blocked-off-site-mutation`, `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
 
 A run that left the site under test can say nothing trustworthy about the
 target, hence `fail`. A write that landed on a read-only plan may have changed
 staging state, so a human has to look. A missing screenshot is not a product
 signal, so the violation itself is recorded without changing the verdict.
 The evidence rule can still demote a pass if its supporting capture is missing.
+
+`blocked-off-site-mutation` is a write to another site, which the live guards stop
+like every other. Most pages send one by themselves, to a statistics service, so it
+says nothing about the product. Another site is a host whose last two labels differ
+from those of every allowed origin: on a page of `staging.shop.test`, a write to
+`api.shop.test` is one to the product. So is one to a host whose name does not say
+whose it is: an IP address, `localhost`, or a name without a dot. Two sites under
+`co.uk` are taken for one. If your API is on another site than your pages, name its
+origin in [`allowedOrigins`](../reference/configuration.md#allowedorigins).
 
 `off-origin-redirect` is a tab that arrived at another origin past the live guards.
 These stop a link that leaves the site in the tab it is in. They stop neither a

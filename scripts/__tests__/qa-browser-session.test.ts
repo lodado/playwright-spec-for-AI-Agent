@@ -677,6 +677,39 @@ describe("runner-owned evidence", () => {
     ]);
   });
 
+  describe("a write that is stopped on a page of one site", () => {
+    async function stopped(url: string, pageOrigin = "https://staging.acmecorp.com") {
+      const root = makeRoot();
+      ensurePrivateProfileDir(root);
+      const { session, calls } = await launch(root, { session: { allowedOrigins: [pageOrigin], blockMutations: true } });
+      const write = fakeRoute(url, "POST", { navigation: false });
+      await calls.routeHandler!(write);
+      expect(write.outcome).toEqual(["abort:blockedbyclient"]);
+      return session.evidence.violations;
+    }
+
+    it.each([
+      ["the host of the page", "https://staging.acmecorp.com/api/x", undefined],
+      ["an API on a host of its own", "https://api.acmecorp.com/api/x", undefined],
+      ["another port", "http://staging.acmecorp.com:8080/api/x", undefined],
+      // A name that does not tell whose server it is stays on the strict side.
+      ["another site under co.uk", "https://adverts.co.uk/api/x", "https://shop.co.uk"],
+      ["a server of the same private network", "http://api:4000/api/x", "http://web:3000"],
+      ["a name on this machine", "http://api.localhost:4000/api/x", "http://localhost:3000"],
+      ["an address without a name", "http://10.0.0.7:4000/api/x", undefined],
+    ])("counts as a write to the product when it goes to %s", async (_case, url, pageOrigin) => {
+      expect(await stopped(url, pageOrigin)).toEqual([{ kind: "blocked-mutation", detail: "POST /api/x" }]);
+    });
+
+    it.each([
+      ["a statistics service", "https://www.statistics.example/collect?visitor=7", "https://www.statistics.example/collect", undefined],
+      ["a statistics service, from a page on this machine", "https://www.statistics.example/collect", "https://www.statistics.example/collect", "http://127.0.0.1:3000"],
+      ["a site whose name only ends like the product's", "https://notacmecorp.com/x", "https://notacmecorp.com/x", undefined],
+    ])("is told apart, with its address, when it goes to %s", async (_case, url, shown, pageOrigin) => {
+      expect(await stopped(url, pageOrigin)).toEqual([{ kind: "blocked-off-site-mutation", detail: `POST ${shown}` }]);
+    });
+  });
+
   it("records capture failures as violations instead of throwing", async () => {
     const root = makeRoot();
     ensurePrivateProfileDir(root);

@@ -71,7 +71,7 @@ export function buildSurveyQuery(run, { stagingLogin, documents }) {
 }
 
 /** What the live guards report. Anything else was only noticed, not stopped. */
-const GUARDED = new Set(["off-origin-navigation", "blocked-mutation"]);
+const GUARDED = new Set(["off-origin-navigation", "blocked-mutation", "blocked-off-site-mutation"]);
 
 /**
  * Tells what the guards stopped from what happened. The former reached nothing

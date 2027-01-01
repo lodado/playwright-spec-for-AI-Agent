@@ -462,10 +462,13 @@ describe("HAR violation analysis", () => {
     expect(decision.status).toBe("manual_review");
   });
 
-  it("records a capture failure without moving the verdict", () => {
+  it.each([
+    ["a capture failure", { kind: "capture-failed", detail: "tracing.stop" }],
+    ["statistics that were stopped", { kind: "blocked-off-site-mutation", detail: "POST https://www.statistics.example/collect" }],
+  ])("records %s without moving the verdict", (_case, violation) => {
     const decision = normalizeBrowseDecision(
       { status: "pass", checks: [passing("a")] },
-      { ...evidenceIo, violations: [{ kind: "capture-failed", detail: "tracing.stop" }], runnerEvidence: runnerEvidence() },
+      { ...evidenceIo, violations: [violation], runnerEvidence: runnerEvidence() },
     );
 
     expect(decision.status).toBe("pass");

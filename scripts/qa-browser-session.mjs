@@ -263,6 +263,30 @@ function recordArrivalsOffSite(context, { allowed, violations }) {
 }
 
 /**
+ * What the servers of one site have in common: `api.shop.test` and `www.shop.test`
+ * share it. Two sites under `co.uk` do as well, because only a list of such endings
+ * could tell them apart. It is null when the name does not say whose server it is,
+ * as for `api`, `api.localhost` and an address in numbers.
+ */
+function siteOf(address) {
+  const host = URL.canParse(address) ? new URL(address).hostname : "";
+  return /\.(?!localhost$)[a-z][a-z\d-]*$/.test(host) ? host.split(".").slice(-2).join(".") : null;
+}
+
+/**
+ * The record of a write that was stopped. One to the product means that
+ * something wrote where nothing may. A page sends one to another site by itself,
+ * to its statistics service, and that tells nothing about the product.
+ */
+function describeStoppedWrite(method, url, allowed) {
+  const site = siteOf(url);
+  const isElsewhere = site !== null && allowed.size > 0 && ![...allowed].some(origin => siteOf(origin) === site);
+  return isElsewhere
+    ? { kind: "blocked-off-site-mutation", detail: `${method} ${reportableUrl(url)}` }
+    : { kind: "blocked-mutation", detail: `${method} ${new URL(url).pathname}` };
+}
+
+/**
  * Origin pinning and mutation blocking at the browser layer. A prompt-injected
  * page can talk an agent into opening any address; it cannot talk its way past
  * an aborted request.
@@ -292,14 +316,11 @@ async function installRequestGuards(
         await route.abort("blockedbyclient");
         return;
       }
-      // A read-only run has no business writing anywhere — including
-      // analytics endpoints off the staging origin.
+      // A read-only run has no business writing anywhere, not even statistics
+      // to another site.
       const method = request.method();
       if (blockMutations && method !== "GET" && method !== "HEAD") {
-        violations.push({
-          kind: "blocked-mutation",
-          detail: `${method} ${new URL(url).pathname}`,
-        });
+        violations.push(describeStoppedWrite(method, url, allowed));
         await route.abort("blockedbyclient");
         return;
       }
