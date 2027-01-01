@@ -43,11 +43,12 @@ Measured on 2027-01-01.
 | Model                       | Questions                       | Wrong    | Passed wrongly | Failed wrongly | Left out wrongly |
 | --------------------------- | ------------------------------- | -------- | -------------- | -------------- | ---------------- |
 | Claude Code, `sonnet`       | all 45, three rounds            | 0 of 135 | 0 of 66        | 0 of 42        | 0 of 75          |
-| Codex, its default model    | the first 30, older rules       | 2 of 30  | 0 of 14        | 2 of 8         | 0 of 22          |
+| Codex, its default model    | all 45, one round               | 0 of 45  | 0 of 22        | 0 of 14        | 0 of 25          |
+| The same, with older rules  | the first 30, one round         | 2 of 30  | 0 of 14        | 2 of 8         | 0 of 22          |
 
-Both wrong answers of Codex took a layout for the promise that only the spec document
-mentions. The rules did not say then that such a form is no promise. They do now
-([how a verdict is decided](../explanation/how-verdicts-are-decided.md)), and 14
+Both wrong answers in the last row took a layout for the promise that only the spec
+document mentions. The rules did not say then that such a form is no promise. They do
+now ([how a verdict is decided](../explanation/how-verdicts-are-decided.md)), and 14
 screens about exactly this were added afterwards. The first 22 screens therefore say
 nothing about that rule any more; the 14 do.
 

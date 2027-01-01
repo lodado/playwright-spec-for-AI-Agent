@@ -379,6 +379,7 @@ raise.
 | `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
 | `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
+| `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |
 | `<Adapter> timed out after <n>ms.`                              | 3    | Wall-clock bound hit.                                       |
 | `<Adapter> did not return valid JSON (required: …).`            | 4    | The CLI ran but its output is unusable.                     |
 
