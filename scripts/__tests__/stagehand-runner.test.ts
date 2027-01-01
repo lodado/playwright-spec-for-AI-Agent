@@ -149,6 +149,13 @@ describe("Stagehand process boundary", () => {
     c.emit("close", 0);
     await expect(pending).rejects.toThrow(/without a result/);
   });
+  it("passes on from the real worker that the package is missing, how to install it, and that a retry is no use", async () => {
+    env(); vi.stubEnv("QA_STAGEHAND_TIMEOUT_MS", "20000");
+    forkMock.mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).fork);
+    await expect(runStagehand("q", 1)).rejects.toMatchObject({
+      exitCode: 3, message: "Stagehand is optional and is not installed.", hint: expect.stringContaining("Install @browserbasehq/stagehand"), lasting: true,
+    });
+  });
   it("preserves invalid-output taxonomy and redacts SDK diagnostics", async () => {
     env(); const c = child(); const pending = runStagehand("q", 1, { secrets: ["private-key"] });
     c.emit("message", { type: "error", message: "incomplete private-key", exitCode: 4 });

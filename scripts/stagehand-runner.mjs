@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentOutputError, EnvironmentError, UsageError } from "./errors.mjs";
-import { finalizeAgentRun, writeAgentQueryArtifact } from "./agent-output.mjs";
+import { finalizeAgentRun, redactSensitiveText, writeAgentQueryArtifact } from "./agent-output.mjs";
 
 export const STAGEHAND_CAPABILITIES = {
   auth: "cdp-attach", supportsMaxTurns: true, supportsToolsetDisable: true,
@@ -83,7 +83,7 @@ export async function runStagehand(query, maxTurns, options = {}) {
         env: { ...process.env },
       });
     } catch (error) { resolveResult({ error }); return; }
-    let stdout = "", stderr = "", output, failure, workerExitCode, settled = false, bytes = 0;
+    let stdout = "", stderr = "", output, failure, workerError, settled = false, bytes = 0;
     const capture = (stream, chunk) => {
       bytes += Buffer.byteLength(chunk);
       if (bytes > 10 * 1024 * 1024) {
@@ -104,7 +104,7 @@ export async function runStagehand(query, maxTurns, options = {}) {
       settled = true; clearTimeout(timeout);
       process.removeListener("SIGINT", cancel); process.removeListener("SIGTERM", cancel);
       if (!failure && output === undefined && !stderr) failure = new Error("Stagehand worker exited without a result.");
-      resolveResult({ status: output === undefined ? 1 : status, error: failure, workerExitCode, stdout: output ?? "", stderr: [stdout, stderr].filter(Boolean).join("\n") });
+      resolveResult({ status: output === undefined ? 1 : status, error: failure, workerError, stdout: output ?? "", stderr: [stdout, stderr].filter(Boolean).join("\n") });
     };
     worker.once("error", error => { failure = error; finish(null); });
     worker.once("close", finish);
@@ -115,7 +115,7 @@ export async function runStagehand(query, maxTurns, options = {}) {
         } else output = message.output;
       }
       else if (message?.type === "error") {
-        workerExitCode = message.exitCode;
+        workerError = message;
         // Keep SDK errors in stderr so the shared finalizer redacts them.
         stderr += `\n${message.message ?? "Stagehand worker failed"}`;
       } else stderr += "\nStagehand worker returned an invalid response.";
@@ -131,7 +131,9 @@ export async function runStagehand(query, maxTurns, options = {}) {
     adapterLabel: "Stagehand", command: "Stagehand SDK worker", ...options, secrets,
     timeoutMs: request.timeoutMs, timeoutHint: "Adjust QA_STAGEHAND_TIMEOUT_MS only if the task needs a longer deadline.",
     inspect: redactedOutput => {
-      if (result.workerExitCode === 4) throw new AgentOutputError(`Stagehand returned unusable output: ${redactedOutput}`);
+      const { message, hint, exitCode, lasting } = result.workerError ?? {};
+      if (exitCode === 4) throw new AgentOutputError(`Stagehand returned unusable output: ${redactedOutput}`);
+      if (lasting) throw new EnvironmentError(redactSensitiveText(message, secrets), { hint: redactSensitiveText(hint, secrets), lasting });
     },
   });
 }
