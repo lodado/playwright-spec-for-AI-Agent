@@ -55,7 +55,7 @@ describe("the recorded corpus", () => {
   });
 
   it("asks for every outcome a test can have", () => {
-    expect(new Set(SCREENS.map(({ expected }) => expected))).toEqual(new Set(["pass", "fail", "blocked", "not-applicable"]));
+    expect(new Set(SCREENS.map(({ expected }) => expected))).toEqual(new Set(["pass", "fail", "blocked", "not-applicable", "manual_review"]));
     expect(new Set(ACCOUNTS.map(({ page }) => page))).toEqual(new Set(["ok", "blocked"]));
   });
 });

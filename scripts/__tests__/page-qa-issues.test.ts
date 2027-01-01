@@ -379,6 +379,18 @@ describe("applyPlan", () => {
     expect(client.comment.mock.calls[0][1]).toContain(BASIC_ACCOUNT_LINES.map(([label, text]) => `> ${label}: ${text}`).join("\n"));
   });
 
+  it("closes on a pass that stopped before the step that confirms, and does not call the fix confirmed", async () => {
+    const unconfirmed = { ...CHECKS[0], liveRunPolicy: "judgment-interaction-no-confirm" };
+    writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, status: "pass", checks: [unconfirmed], situation: BASIC_SITUATION });
+    const client = mockClient([{ number: 9, state: "open", body: issueMarker("demo") }]);
+
+    await applyPlan(planIssueAction("demo", {}), client, options, paths());
+
+    const comment = client.comment.mock.calls[0][1];
+    expect(comment).toContain("> Not confirmed: 1 test passed up to the step that confirms");
+    expect(comment).not.toContain("is confirmed");
+  });
+
   it("adds the flaky label when a check flips across runs", async () => {
     const plan = { ...planIssueAction("demo", {}), flaky: true };
     const client = mockClient([]);

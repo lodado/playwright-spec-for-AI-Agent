@@ -79,32 +79,47 @@ function sandboxSource(closes) {
   }`;
 }
 
+/** What each CLI prints. Codex repeats its prompt first, and also writes its answer to the file after `-o`. */
+const PRINTS = {
+  claude: { first: "", answer: `process.stdout.write(JSON.stringify({ type: "result", result: text }));` },
+  codex: {
+    first: `process.stderr.write("user\\n" + stdin + "\\n");`,
+    answer: `process.stdout.write(text); if (process.argv.includes("-o")) writeFileSync(process.argv[process.argv.indexOf("-o") + 1], text);`,
+  },
+};
+
 function cliSource({ name, dir, ending, sandbox }) {
   return `#!${process.execPath}
 if (process.argv[2] === "sandbox") ${Array.isArray(sandbox) ? sandboxSource(sandbox) : `process.exit(${sandbox});`}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const browserRecord = ${JSON.stringify(join(dir, "agent-browser.json"))};
-const print = text => process.stdout.write(${name === "claude" ? `JSON.stringify({ type: "result", result: text })` : "text"});
+const policyFile = process.env.AGENT_BROWSER_ACTION_POLICY;
+const print = text => { ${PRINTS[name].answer} };
 let stdin = "";
 process.stdin.on("data", chunk => { stdin += chunk; }).on("end", () => {
   writeFileSync(${JSON.stringify(join(dir, `${name}.json`))}, JSON.stringify({
     args: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin,
-    policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
+    policy: policyFile ? JSON.parse(readFileSync(policyFile, "utf8")) : null,
   }));
   appendFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + "\\n");
   appendFileSync(${JSON.stringify(join(dir, "events"))}, "agent\\n");
+  ${PRINTS[name].first}
   ${ENDINGS[ending]}
 });
 `;
 }
 
 /** Like the real one, it leaves a daemon outside its caller's process group. */
-function agentBrowserSource({ dir, attaches }) {
+function agentBrowserSource({ dir, attaches, version }) {
   return `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
-if (process.argv[2] === "--version") process.exit(0);
-const record =JSON.stringify({
+if (process.argv[2] === "--version") {
+  if (${version === null}) process.kill(process.pid, "SIGKILL");
+  console.log(${JSON.stringify(version)});
+  process.exit(0);
+}
+const record = JSON.stringify({
   args: process.argv.slice(2), cdp: process.env.AGENT_BROWSER_CDP,
   policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
 });
@@ -127,12 +142,16 @@ function isAlive(pid) {
 }
 
 /**
- * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null }} [endings]
- *   how each program ends; null leaves it uninstalled
+ * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null, agentBrowserVersion?: string | null }} [endings]
+ *   how each program ends, where null leaves it uninstalled, and what `agent-browser --version` prints, where
+ *   null has it killed before
  * @param {number | Array<"home" | "network" | "sockets">} [sandbox] how `codex sandbox` exits, where 10
  *   says that the sandbox holds, or what it closes for a command that it really runs
  */
-export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}, sandbox = 10) {
+export function installFakeClis(
+  { claude = "answer", codex = "answer", agentBrowser = "attaches", agentBrowserVersion = "agent-browser 0.44.0" } = {},
+  sandbox = 10
+) {
   // Short names: a socket's whole path has to fit into about 100 bytes.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cli-")));
   const bin = join(dir, "bin");
@@ -145,7 +164,9 @@ export function installFakeClis({ claude = "answer", codex = "answer", agentBrow
   for (const [name, ending] of Object.entries({ claude, codex })) {
     if (ending) install(name, cliSource({ name, dir, ending, sandbox }));
   }
-  if (agentBrowser) install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches" }));
+  if (agentBrowser) {
+    install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches", version: agentBrowserVersion }));
+  }
 
   return {
     /** The environment that makes a run find these programs, and only these. */

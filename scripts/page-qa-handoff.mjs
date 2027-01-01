@@ -35,7 +35,7 @@ import {
 } from "./page-qa-paths.mjs";
 import { injectionKinds } from "./qa-evidence.mjs";
 import { checkKey, flakinessReport, readHistory } from "./qa-verdict-history.mjs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 import { checkIdentity } from "./spec-annotation-reader.mjs";
 
 const HELP = `Usage: npx playwright-spec-for-ai-agent handoff --page=<slug> [options]
@@ -177,6 +177,8 @@ function collectChecks(judgment, manifest) {
     promise: String(entry?.promise ?? ""),
     note: String(entry?.note ?? ""),
     result: String(entry?.result ?? "unknown"),
+    demotedFrom: String(entry?.demotedFrom ?? ""),
+    liveRunPolicy: String(entry?.liveRunPolicy ?? ""),
     cause: entry?.cause ? String(entry.cause) : "",
     confidence: entry?.confidence ? String(entry.confidence) : "",
     detail: String(entry?.detail ?? ""),
@@ -551,7 +553,7 @@ export function renderHandoffReport(report) {
       `## Check ${index + 1} — ${check.title || "not a test of the specs"}`,
       "",
       ...(check.item === check.title ? [] : ["The judge called it:", ...quote(check.item), ""]),
-      `Result: **${check.result}**${check.cause && check.cause !== "NONE" ? ` · cause ${check.cause}` : ""}${check.confidence ? ` · judge confidence ${check.confidence}` : ""}`,
+      `Result: **${describeResult(check)}**${check.cause && check.cause !== "NONE" ? ` · cause ${check.cause}` : ""}${check.confidence ? ` · judge confidence ${check.confidence}` : ""}`,
       ""
     );
 

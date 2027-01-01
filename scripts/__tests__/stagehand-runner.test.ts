@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const forkMock = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ fork: forkMock }));
-import { resolveStagehandRequest, runStagehand } from "../stagehand-runner.mjs";
+import { resolveStagehandDependency, resolveStagehandRequest, runStagehand } from "../stagehand-runner.mjs";
 import { executeStagehandTask, resolveStagehandCdpUrl } from "../stagehand-process.mjs";
 
 let dir: string;
@@ -26,6 +26,13 @@ describe("Stagehand configuration", () => {
     vi.stubEnv("QA_STAGEHAND_MODEL", "openai/gpt-4.1-mini"); vi.stubEnv("BROWSER_CDP_URL", "");
     expect(() => resolveStagehandRequest("q", 10)).toThrow(/BROWSER_CDP_URL/);
     expect(resolveStagehandRequest("q", 10, { mode: "text-only" }).mode).toBe("text-only");
+  });
+  it("asks for no second attempt where something has to be set or installed first", () => {
+    const refusal = expect.objectContaining({ exitCode: 3, lasting: true });
+    env(); vi.stubEnv("QA_STAGEHAND_MODEL", "");
+    expect(() => resolveStagehandRequest("q", 10)).toThrow(refusal);
+    // The package is optional, and not among the dependencies of this repository.
+    expect(() => resolveStagehandDependency()).toThrow(refusal);
   });
   it("caps steps without expanding the harness budget", () => {
     env(); expect(resolveStagehandRequest("q", 5).maxSteps).toBe(5);
@@ -141,6 +148,13 @@ describe("Stagehand process boundary", () => {
     env(); const c = child(); const pending = runStagehand("q", 1);
     c.emit("close", 0);
     await expect(pending).rejects.toThrow(/without a result/);
+  });
+  it("passes on from the real worker that the package is missing, how to install it, and that a retry is no use", async () => {
+    env(); vi.stubEnv("QA_STAGEHAND_TIMEOUT_MS", "20000");
+    forkMock.mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).fork);
+    await expect(runStagehand("q", 1)).rejects.toMatchObject({
+      exitCode: 3, message: "Stagehand is optional and is not installed.", hint: expect.stringContaining("Install @browserbasehq/stagehand"), lasting: true,
+    });
   });
   it("preserves invalid-output taxonomy and redacts SDK diagnostics", async () => {
     env(); const c = child(); const pending = runStagehand("q", 1, { secrets: ["private-key"] });

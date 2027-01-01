@@ -69,11 +69,15 @@ describe("executeWithRetries as a judge run whose attempts throw EnvironmentErro
     expect((run.error as EnvironmentError).exitCode).toBe(3);
   });
 
-  it.each([130, 143])("to be no further attempt when the run was interrupted (exit %i)", async (exitCode) => {
+  it.each([
+    ["the run was interrupted by SIGINT", "agent interrupted", { exitCode: 130 }],
+    ["the run was interrupted by SIGTERM", "agent interrupted", { exitCode: 143 }],
+    ["only a person can remove the cause", "agent-browser 0.43.0 is too old", { lasting: true }],
+  ])("to be no further attempt when %s", async (_case, message, options) => {
     const executeWithRetries = await loadRetryCore();
     const ledger = recorder();
     let calls = 0;
-    const interrupted = new EnvironmentError("agent interrupted", { exitCode });
+    const interrupted = new EnvironmentError(message, options);
 
     await expect(executeWithRetries(() => {
       calls += 1;

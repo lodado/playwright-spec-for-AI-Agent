@@ -7,10 +7,12 @@ import { collectDoctorReport } from "../run-qa-doctor.mjs";
 
 let root: string;
 
-/** Puts a program on PATH that ends with `status`, whatever it is asked. */
-function install(name: string, status: number) {
-  writeFileSync(join(root, "bin", name), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 });
+/** Puts a program on PATH that prints `says` and ends with `status`, whatever it is asked. */
+function install(name: string, status: number, says = "") {
+  writeFileSync(join(root, "bin", name), `#!/bin/sh\necho "${says}"\nexit ${status}\n`, { mode: 0o755 });
 }
+
+const installAgentBrowser = (version = "0.44.0") => install("agent-browser", 0, `agent-browser ${version}`);
 
 /** The adapter's rows of the doctor table, as `name: status`. */
 async function rows(adapter: string) {
@@ -43,7 +45,7 @@ afterEach(() => {
 describe("doctor as a check of the claude adapter", () => {
   it("to be all green when both programs are installed and claude is signed in", async () => {
     install("claude", 0);
-    install("agent-browser", 0);
+    installAgentBrowser();
 
     const { statuses, find } = await rows("claude");
 
@@ -53,7 +55,7 @@ describe("doctor as a check of the claude adapter", () => {
 
   it("to be a failed login with the way to sign in, unless a key is set", async () => {
     install("claude", 1);
-    install("agent-browser", 0);
+    installAgentBrowser();
 
     expect((await rows("claude")).find("adapter login")).toMatchObject({ status: "fail", hint: expect.stringContaining("claude auth login") });
 
@@ -69,6 +71,15 @@ describe("doctor as a check of the claude adapter", () => {
     expect(statuses).not.toHaveProperty("adapter login");
     expect(find("agent-browser").hint).toContain("npm install -g agent-browser");
   });
+
+  it("to be a failure with the way to update when agent-browser is one that a judge run refuses", async () => {
+    install("claude", 0);
+    installAgentBrowser("0.43.0");
+
+    expect((await rows("claude")).find("agent-browser")).toMatchObject({
+      status: "fail", detail: expect.stringContaining("0.43.0 is too old"), hint: expect.stringContaining("npm install -g agent-browser@latest"),
+    });
+  });
 });
 
 describe("doctor as a check of codex's sandbox", () => {
@@ -81,7 +92,7 @@ describe("doctor as a check of codex's sandbox", () => {
     ["is unknown to this version of codex", 2, "fail", "could not be checked"],
   ])("to be told when it %s", async (_case, status, expected, detail) => {
     install("codex", status);
-    install("agent-browser", 0);
+    installAgentBrowser();
 
     expect((await rows("codex")).find("codex sandbox")).toMatchObject({ status: expected, detail: expect.stringContaining(detail) });
   });

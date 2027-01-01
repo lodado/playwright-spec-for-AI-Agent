@@ -135,7 +135,7 @@ open. `judge` reads the documents and never your test code.
 | ----------------------------- | --------------------------------------------------------------------------------- |
 | `readonly`                    | Inspect the page. No mutating clicks.                                           |
 | `safe-interaction`            | Follow the steps in the plan; dismiss risky dialogs with Esc. Must be executed. |
-| `safe-interaction-no-confirm` | Open the flow, stop before the confirm or destructive submit.                   |
+| `safe-interaction-no-confirm` | Open the flow, stop before the confirm or destructive submit. Reported as `pass (not confirmed)`. |
 | `mock-judgment`               | The CI test used `page.route` mocks. Judge by intent, not by mock literals.     |
 | `subscription-mutation`       | Blocked on live: reported as `skip`.                                            |
 | `auth-mock`                   | Blocked on live: reported as `skip`.                                            |
@@ -247,8 +247,8 @@ For example, after configuring your page, signing in to Claude Code, and prepari
 the site's login session:
 
 ```bash
-npm install -g agent-browser   # the browser command Claude and Codex drive
-export QA_AI_ADAPTER=claude    # or codex, on macOS
+npm install -g agent-browser@latest   # the browser command Claude and Codex drive, 0.44.0 or newer
+export QA_AI_ADAPTER=claude           # or codex, on macOS
 
 npx playwright-spec-for-ai-agent doctor --page=dashboard
 npx playwright-spec-for-ai-agent spec-doc --page=dashboard   # review and commit the documents
@@ -350,8 +350,9 @@ Other tools are summarised briefly from their stated purpose — check their own
   accounts. See [Browserbase safety limits](docs/how-to/browserbase.md#evidence-and-safety-limits).
 - **Origin pinning.** `allowedOrigins` defaults to the staging origin; a navigation
   off it floors the verdict at `fail` with cause `HARNESS_DEFECT`. On a read-only
-  plan, a non-GET request floors it at `manual_review`. A redirect that the site's own
-  server sends is recorded, not stopped.
+  plan every non-GET request is stopped. One to the product floors the verdict at
+  `manual_review`; one to another site, such as a statistics service, is only recorded.
+  A redirect that the site's own server sends is recorded, not stopped.
 - **Guard coverage depends on the browser path.** Browserbase and attached remote
   contexts do not provide the local runner's origin/mutation enforcement or HAR.
   A read-only prompt is not a security boundary. Use server-side read-only roles
@@ -366,9 +367,14 @@ Other tools are summarised briefly from their stated purpose — check their own
   or quoted text verified against a captured ARIA snapshot. A quote or URL in
   the agent's prose alone is insufficient. This checks provenance, not whether
   the evidence proves the claim; see [the verdict rules](docs/explanation/how-verdicts-are-decided.md#per-check-floors).
-  Capture availability varies by provider and session path. Text redaction does
-  not remove sensitive application data from screenshots or traces; protect them
-  as private artifacts.
+  Capture availability varies by provider and session path.
+- **The runner leaves what signs in out of its evidence.** The HAR lists the requests
+  without cookies, headers, bodies, or queries, the trace holds pictures only, and an
+  ARIA snapshot shows neither the content of a password field nor the query of a link.
+  What the page itself shows stays, so protect the files as private artifacts:
+  [what is left out, and what is not](docs/reference/artifacts.md#what-the-evidence-leaves-out).
+  Files that 9.0.0 or an earlier version wrote can hold the login:
+  [what to do with them](docs/how-to/ci.md#artifacts-of-900-and-earlier).
 
 Full detail, and what each session path gives up:
 [docs/how-to/authentication.md](docs/how-to/authentication.md).

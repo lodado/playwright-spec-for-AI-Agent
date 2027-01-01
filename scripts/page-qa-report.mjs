@@ -165,6 +165,12 @@ function agentCell(row) {
   return row.model ? `${row.adapter} (${row.model})` : row.adapter;
 }
 
+/** How many checks passed, failed and need a person, and how many of the passes stopped before the step that confirms. */
+function checksCell({ checks, situation }) {
+  const unconfirmed = situation?.unconfirmed.length;
+  return `${checks.pass}/${checks.fail}/${checks.manual_review}${unconfirmed ? ` (${unconfirmed} not confirmed)` : ""}`;
+}
+
 /** How many of the page's spec documents this verdict says something about. */
 function documentsCell({ situation }) {
   if (!situation) return "—";
@@ -190,7 +196,7 @@ export function renderMarkdown(rows, { title = "Page QA report" } = {}) {
     row.page,
     row.status,
     row.cause,
-    `${row.checks.pass}/${row.checks.fail}/${row.checks.manual_review}`,
+    checksCell(row),
     row.coverage.planned
       ? `${row.coverage.addressed}/${row.coverage.planned}${row.coverage.missing ? ` (${row.coverage.missing} missing)` : ""}`
       : "—",

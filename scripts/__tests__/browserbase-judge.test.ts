@@ -78,6 +78,26 @@ describe("Browserbase judge boundary", () => {
     expect(await main([...args, "--auth-required=false"])).toBe(0);
     expect(mocks.launch).toHaveBeenCalledWith(expect.objectContaining({ contextId: null })); expect(close).toHaveBeenCalledTimes(1);
   });
+  // Once the browser records, its trace keeps the arguments of every call, cookies included.
+  it("signs a storage state in while the browser is being opened, not in the opened one", async () => {
+    writeFileSync(join(root, "state.json"), JSON.stringify({
+      cookies: [{ name: "session", value: "signed-in", domain: "staging.example.test", path: "/" }, { name: "other", value: "x", domain: "other.test", path: "/" }],
+      origins: [{ origin: base, localStorage: [{ name: "token", value: "stored" }] }],
+    }));
+    writeFileSync(join(root, "playwright-spec-for-ai-agent.config.mjs"), `export default { staging: { baseUrl: ${JSON.stringify(base)}, storageState: "state.json" } };`);
+
+    // The opened browser of this test has nothing to sign in with, so a call there fails the run.
+    expect(await main(args)).toBe(0);
+
+    const cookies: Array<{ name: string }> = [];
+    const scripts: unknown[] = [];
+    await mocks.launch.mock.calls[0][0].signIn({
+      addCookies: async (added: typeof cookies) => { cookies.push(...added); },
+      addInitScript: async (_script: unknown, given: unknown) => { scripts.push(given); },
+    });
+    expect(cookies.map(({ name }) => name)).toEqual(["session"]);
+    expect(scripts).toEqual([{ origin: base, items: [{ name: "token", value: "stored" }] }]);
+  });
   it("refuses an expired Context before invoking the model and still releases it", async () => {
     vi.useFakeTimers();
     save(); const s = await mocks.launch(); mocks.launch.mockClear();

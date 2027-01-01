@@ -143,7 +143,7 @@ export async function launchBrowserbaseSession({
   root = process.cwd(), projectId = process.env.BROWSERBASE_PROJECT_ID?.trim(), origin,
   profile = "default", contextId = null, persist = false, timeoutSeconds = 600,
   evidenceDir = null, label = "session", client = null, connect = connectExistingBrowser,
-  holdLockUntilSaved = false, signal = null, profileUnlock = null,
+  holdLockUntilSaved = false, signal = null, profileUnlock = null, signIn = undefined,
 } = {}) {
   signal?.throwIfAborted();
   client ??= createBrowserbaseClient();
@@ -152,6 +152,16 @@ export async function launchBrowserbaseSession({
   const identity = { projectId, origin, profile };
   const unlock = profileUnlock ?? acquireLock(join(privateDir(root, true), `qa-browserbase-${identityKey(identity)}.lock`));
   let allocated, attached;
+  let isLoginRefused = false;
+  const signInHere = signIn && (async context => {
+    try {
+      await signIn(context);
+    } catch (error) {
+      // A browser that went away refused nothing.
+      isLoginRefused = context.browser?.()?.isConnected() !== false;
+      throw error;
+    }
+  });
   try {
     if (contextId) {
       const context = await client.getContext(contextId);
@@ -160,7 +170,7 @@ export async function launchBrowserbaseSession({
     }
     allocated = await client.createSession({ contextId: contextId ?? undefined, persist, timeout: timeoutSeconds });
     signal?.throwIfAborted();
-    attached = await connect({ cdpUrl: allocated.connectUrl, evidenceDir, label });
+    attached = await connect({ cdpUrl: allocated.connectUrl, evidenceDir, label, signIn: signInHere });
     signal?.throwIfAborted();
   } catch {
     try { if (attached) await attached.close(); }
@@ -169,6 +179,8 @@ export async function launchBrowserbaseSession({
       finally { if (!profileUnlock) unlock(); }
     }
     signal?.throwIfAborted();
+    // The browser's own message stays out: nothing promises that it repeats no cookie.
+    if (isLoginRefused) throw new EnvironmentError("The rented browser did not take the login of the storage state.", { hint: "Generate the storage state again, e.g. with `npx playwright test --project=setup`, and check that its cookies have a name, a value and a domain." });
     throw new EnvironmentError("Browserbase session could not be created or attached.", { hint: "Check API credentials, project, saved Context and remote session availability. Browserbase cannot reach localhost without a tunnel." });
   }
   const secrets = [allocated.connectUrl, process.env.BROWSERBASE_API_KEY].filter(Boolean).sort((a, b) => b.length - a.length);

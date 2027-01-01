@@ -596,6 +596,21 @@ describe("renderHandoffReport", () => {
     expect(rendered).toContain('A difference the judge noted and did not count:\n> The heading says "Health".\n');
   });
 
+  it("says how far a pass goes, and what a result was before somebody doubted it", () => {
+    const checks = [
+      { item: "sends the report", result: "pass", cause: "NONE", liveRunPolicy: "judgment-interaction-no-confirm" },
+      { ...JUDGMENT.checks[1], result: "manual_review", cause: "EVIDENCE_GAP", demotedFrom: "pass" },
+    ];
+    writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, checks });
+
+    const report = buildHandoffReport("demo", { allChecks: true });
+
+    expect(report.checks).toMatchObject([{ liveRunPolicy: "judgment-interaction-no-confirm", demotedFrom: "" }, { liveRunPolicy: "", demotedFrom: "pass" }]);
+    const rendered = renderHandoffReport(report);
+    expect(rendered).toContain("Result: **pass (not confirmed)**\n");
+    expect(rendered).toContain("Result: **manual_review (was pass)** · cause EVIDENCE_GAP");
+  });
+
   it("flags injection-shaped judge detail inside the quote instead of dropping it", () => {
     writeArtifact("demo-hermes-judgment.json", {
       ...JUDGMENT,

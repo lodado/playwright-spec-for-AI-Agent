@@ -1,12 +1,13 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { agentBrowserProblem } from "../agent-workspace.mjs";
 import { describeAdapter, runAgentAsync } from "../ai-agent-adapter.mjs";
 import { closedInside, installRoot, probeCodexSandbox } from "../codex-runner.mjs";
 import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
@@ -18,11 +19,12 @@ const CDP = "http://127.0.0.1:9222";
 const BROWSE = { mode: "browse", cdpUrl: CDP, browserTools: { url: "http://127.0.0.1:1/", token: "tool-token" } };
 const CLIS = ["claude", "codex"] as const;
 
+type Endings = Parameters<typeof installFakeClis>[0];
 let fake: ReturnType<typeof installFakeClis>;
 const installed: Array<typeof fake> = [];
 
 /** Puts the fake programs on PATH and selects the adapter. */
-function use(adapter: string, endings: Parameters<typeof installFakeClis>[0] = {}, sandbox?: Parameters<typeof installFakeClis>[1]) {
+function use(adapter: string, endings: Endings = {}, sandbox?: Parameters<typeof installFakeClis>[1]) {
   fake = installFakeClis(endings, sandbox);
   installed.push(fake);
   for (const [name, value] of Object.entries(fake.env)) vi.stubEnv(name, value);
@@ -126,7 +128,7 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     const { policy, stdin } = fake.call(cli);
     expect(policy.default).toBe("deny");
     expect(policy.allow).toContain("click");
-    for (const action of ["launch", "upload", "download", "evaluate", "screenshot", "pdf", "cookies_get", "state_save", "storage_get", "route"]) {
+    for (const action of ["launch", "upload", "download", "evaluate", "screenshot", "pdf", "cookies_get", "state_save", "storage_get", "route", "device", "offline", "headers"]) {
       expect(policy.allow).not.toContain(action);
     }
     expect(stdin).toContain(`"${join(scripts, "qa-browser.mjs")}"`);
@@ -141,19 +143,86 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     const named = fake.call(cli).stdin.match(/^Commands: (.*)$/m)![1].split(" | ").map(command => command.replace(/ \(.*\)$/, ""));
     expect(named.filter(command => refusalOf(command.split(" ")))).toEqual([]);
     expect(named).toContain("get attr @eN href");
+    // agent-browser refuses to press what a fixed bar covers, and suggests to use the bar instead.
+    expect(named).toContain("scrollintoview @eN");
+  });
+
+  it("to be able to look at the page as a narrow, a wide and a dark one, and to measure what is on it", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { policy, stdin } = fake.call(cli);
+    // What agent-browser calls the action of each command, as its own refusal names it.
+    for (const [command, action] of [["set viewport 320 720", "viewport"], ["set media dark", "emulatemedia"], ['get box "header img"', "boundingbox"]]) {
+      expect(stdin.match(/^Commands: .*$/m)![0]).toContain(` | ${command} `);
+      expect(policy.allow).toContain(action);
+    }
   });
 
   it.each([
-    ["is not installed", { [cli]: null }, 3, "command not found", /sign in with/],
-    ["gives an answer that is not JSON", { [cli]: "not json" }, 4, "did not return valid JSON", /./],
-    ["fails", { [cli]: "crash" }, 3, "failed (exit 7): boom", /^$/],
-  ])("to be the right exit code when the CLI %s", async (_case, endings, exitCode, message, hint) => {
+    ["is not installed", { [cli]: null }, { exitCode: 3, lasting: true }, "command not found", /sign in with/],
+    ["gives an answer that is not JSON", { [cli]: "not json" }, { exitCode: 4, lasting: false }, "did not return valid JSON", /./],
+    ["fails", { [cli]: "crash" }, { exitCode: 3, lasting: false }, "failed (exit 7): boom", /^$/],
+  ])("to be the right exit code, and worth another attempt or not, when the CLI %s", async (_case, endings, outcome, message, hint) => {
     use(cli, endings);
     const paths = { hermesRawOutput: join(fake.env.TMPDIR, "..", "raw.txt") };
 
     const error = await runAgentAsync("q", null, { paths }).then(() => null, (cause: unknown) => cause);
 
-    expect(error).toMatchObject({ exitCode, message: expect.stringContaining(message), hint: expect.stringMatching(hint) });
+    expect(error).toMatchObject({ ...outcome, message: expect.stringContaining(message), hint: expect.stringMatching(hint) });
+  });
+});
+
+describe("the example that has Codex drive agent-browser under the exec adapter", () => {
+  const EXAMPLE = resolve(scripts, "../examples/exec-codex-agent-browser.sh");
+  const ATTACHED = { BROWSER_CDP_URL: CDP };
+
+  function run(endings: Endings, env: Record<string, string>) {
+    fake = installFakeClis(endings);
+    installed.push(fake);
+    // Examples are copied, so this one runs without the files of its package.
+    const wrapper = join(fake.env.TMPDIR, "..", "my-agent.sh");
+    copyFileSync(EXAMPLE, wrapper);
+    return spawnSync("bash", [wrapper], { input: "q", encoding: "utf8", env: { ...fake.env, HOME: fake.env.TMPDIR, ...env } });
+  }
+
+  it("to be an update hint, no model call, and nothing left, with an agent-browser that can miss a control", () => {
+    const { status, stderr } = run({ agentBrowserVersion: "agent-browser 0.43.0" }, ATTACHED);
+
+    expect(status).toBe(127);
+    expect(stderr).toContain('"agent-browser 0.43.0"');
+    expect(stderr).toContain("npm install -g agent-browser@latest");
+    expect(fake.wasCalled("codex")).toBe(false);
+    expect(fake.leftovers().folders).toEqual([]);
+  });
+
+  it.each([
+    "agent-browser 0.9.0", "agent-browser 0.43.9", "agent-browser 0.44.0-beta.1", "agent-browser 0.44.0", "agent-browser 0.45.0-beta.1",
+    "agent-browser 0.100.0", "agent-browser 1.0.0", "hello",
+  ])("to be refused as the built-in adapters refuse it, or not: %s", agentBrowserVersion => {
+    const isRefused = run({ agentBrowserVersion }, ATTACHED).status === 127;
+
+    expect(isRefused).toBe(agentBrowserProblem(agentBrowserVersion) !== null);
+  });
+
+  it.each([
+    ["without agent-browser, for a person to mend", { agentBrowser: null }, 127],
+    ["with one that was killed, for another attempt", { agentBrowserVersion: null }, 137],
+  ])("to be no model call %s", (_case, endings, exitCode) => {
+    expect(run(endings, ATTACHED).status).toBe(exitCode);
+    expect(fake.wasCalled("codex")).toBe(false);
+  });
+
+  it.each([
+    ["with the first good one", "agent-browser 0.44.0", ATTACHED, true],
+    ["with any, in a stage without a browser", "agent-browser 0.43.0", {}, false],
+  ])("to be the model's answer %s", (_case, agentBrowserVersion, env, browses) => {
+    const { status, stdout } = run({ agentBrowserVersion }, env);
+
+    expect({ status, stdout }).toEqual({ status: 0, stdout: '{"status":"pass","summary":"looked at the page"}' });
+    expect(fake.call("codex").stdin.includes("BROWSER ACCESS")).toBe(browses);
+    expect(fake.leftovers().folders).toEqual([]);
   });
 });
 
@@ -249,16 +318,17 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
   });
 
   it.each([
-    ["starts no tools", 11, "cannot start"],
-    ["shows the home folder", 12, "home folder"],
-    ["leaves the network open", 13, "network"],
-    ["closes the runner's sockets", 14, "cannot reach the runner's browser"],
-    ["is unknown to this version of codex", 2, "could not be checked"],
-  ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message) => {
+    ["starts no tools", 11, "cannot start", true],
+    ["shows the home folder", 12, "home folder", true],
+    ["leaves the network open", 13, "network", true],
+    ["closes the runner's sockets", 14, "cannot reach the runner's browser", true],
+    // A check that took too long looks the same, and may end in time the next time.
+    ["is unknown to this version of codex", 2, "could not be checked", false],
+  ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message, lasting) => {
     use("codex", {}, status);
 
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("QA_AI_ADAPTER=claude"),
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("QA_AI_ADAPTER=claude"), lasting,
     });
 
     expect(fake.wasCalled("codex")).toBe(false);
@@ -358,10 +428,40 @@ describe("a CLI run as something that leaves nothing behind", () => {
     use("claude", { agentBrowser: null });
 
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: "agent-browser command not found.", hint: expect.stringContaining("npm install -g agent-browser"),
+      exitCode: 3, message: "agent-browser command not found.", hint: expect.stringContaining("npm install -g agent-browser"), lasting: true,
     });
 
     expect(fake.wasCalled("claude")).toBe(false);
+  });
+
+  it.each([
+    ["the last one that misses a control on the window's edge", "agent-browser 0.43.0", "agent-browser 0.43.0 is too old"],
+    ["one from before the first good release", "agent-browser 0.44.0-beta.1", "agent-browser 0.44.0-beta.1 is too old"],
+    ["one that does not say its version", "hello", "does not say its version"],
+  ])("to be an update hint, and no model call, with %s", async (_case, agentBrowserVersion, message) => {
+    use("claude", { agentBrowserVersion });
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("npm install -g agent-browser@latest"), lasting: true,
+    });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+    expect(fake.leftovers()).toEqual({ started: 0, folders: [], processes: [] });
+  });
+
+  it("to be worth another attempt, when agent-browser was killed before it told its version", async () => {
+    use("claude", { agentBrowserVersion: null });
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, message: expect.stringContaining("does not say its version"), lasting: false });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+  });
+
+  // Compared as text, 0.100.0 comes before 0.44.0.
+  it.each(["agent-browser 0.44.0", "agent-browser 0.45.0-beta.1", "agent-browser 0.100.0", "agent-browser 1.0.0"])("to be a run with %s", async (agentBrowserVersion) => {
+    use("claude", { agentBrowserVersion });
+
+    expect(await runAgentAsync("q", null, BROWSE)).toMatchObject({ status: "pass" });
   });
 
   it("to be a clear error, and nothing left, when the temp folder's path is too long for a socket", async () => {
@@ -370,7 +470,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
     mkdirSync(long);
     vi.stubEnv("TMPDIR", long);
 
-    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("TMPDIR") });
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("TMPDIR"), lasting: true });
 
     expect(readdirSync(long)).toEqual([]);
   });
@@ -379,7 +479,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
     // An address in the operator's shell is a browser nobody guards.
     use("claude");
 
-    await expect(runAgentAsync("q", null, { ...BROWSE, cdpUrl: undefined })).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`") });
+    await expect(runAgentAsync("q", null, { ...BROWSE, cdpUrl: undefined })).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`"), lasting: true });
 
     expect(fake.wasCalled("claude")).toBe(false);
   });

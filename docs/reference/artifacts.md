@@ -176,6 +176,7 @@ A judgment written before version 9 has no `situation`.
 | `checkId`      | string                            | The test's ID in the plan.                                                          |
 | `item`         | string                            | The planned check title. Defaults to `"Untitled check"`.                            |
 | `document`     | string                            | The spec document the test is in, without `.md`.                                    |
+| `liveRunPolicy` | string                           | How far the judge was allowed to go: one of the [live-policy values](./annotations.md#live-policy-values). A `pass` under `judgment-interaction-no-confirm` stopped before the step that confirms; tables write it as `pass (not confirmed)`. |
 | `promise`      | string, optional                  | What the title promises a user, as the judge understood it.                         |
 | `detail`       | string                            | What the agent observed. The evidence rule reads this field.                        |
 | `result`       | `pass｜fail｜skip｜manual_review`   | An unrecognised value becomes `manual_review`.                                      |
@@ -184,7 +185,7 @@ A judgment written before version 9 has no `situation`.
 | `cause`        | see the taxonomy above            | `pass` → `NONE`; a non-pass with no valid cause → `HARNESS_DEFECT`.                 |
 | `evidenceRefs` | string[]                          | Artifact filenames or paths backing the check. `[]` when there are none.            |
 | `demotedFrom`  | string, optional                  | Present only when a floor rule or the review lowered the result, e.g. `"pass"`.      |
-| `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition is not on the page; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
+| `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition does not hold; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
 
 ### `coverage`
 
@@ -215,8 +216,8 @@ ladder is in
 
 | Field           | Type            | Null when                                                        |
 | --------------- | --------------- | ------------------------------------------------------------------ |
-| `tracePath`     | string｜null    | Tracing failed to start, or failed to stop.                        |
-| `harPath`       | string｜null    | The browser was attached rather than launched.                     |
+| `tracePath`     | string｜null    | Tracing failed to start or to stop, or its pictures could not be saved. |
+| `harPath`       | string｜null    | The browser was attached rather than launched, or left no record that can be read. |
 | `videoPath`     | string｜null    | `QA_RECORD_VIDEO` is unset, or the browser was attached.           |
 | `screenshots`   | string[]        | —                                                                  |
 | `ariaSnapshots` | string[]        | —                                                                  |
@@ -257,6 +258,23 @@ limits](../how-to/browserbase.md#evidence-and-safety-limits).
 
 An adapter that drives its own browser (`auth: "self-prelogin"`) leaves
 `evidence/` empty: there is no runner-owned context to record.
+
+### What the evidence leaves out
+
+These files get uploaded and passed on, so the runner leaves out what signs in:
+
+| File             | What is in it                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| HAR              | A list of the requests: time, method, address without its query, status, and size. No cookies, headers, or bodies. |
+| trace            | Pictures of the session with their times. `npx playwright show-trace <file>` shows them as a film strip. Console messages, calls, and requests are left out. |
+| ARIA snapshot    | The page as text. `[redacted]` stands for the content of a password field, also in the name of a table row or a button around it. In the address of a link it stands for the query, and for a fragment that is more than words and small numbers: `#pricing` stays, `#access_token=…` goes. |
+| checkpoint, upload receipt | The address of the page without its query and fragment.                                          |
+
+Three things stay, so protect the files like the account itself:
+
+- What the page shows, in pictures and in text. A key that the page displays is there too.
+- A token that is part of a path, such as `/invite/<token>`. It looks like any other path.
+- What an AI quotes in its raw output. Codex prints every command there, with its answer.
 
 ### Intermediate checkpoints and uploads
 
@@ -310,7 +328,8 @@ the next session would otherwise refuse to attach.
 | Kind                    | Written by                                                                  | Moves the verdict to  |
 | ----------------------- | ----------------------------------------------------------------------------- | --------------------- |
 | `off-origin-navigation` | live route interception, or post-run HAR inspection                           | `fail`, cause forced to `HARNESS_DEFECT` |
-| `blocked-mutation`      | live route interception on a read-only plan                                   | `manual_review`       |
+| `blocked-mutation`      | live route interception on a read-only plan, for a write to the product       | `manual_review`       |
+| `blocked-off-site-mutation` | the same, for a write to another site, such as a statistics service      | recorded only         |
 | `unexpected-mutation`   | post-run HAR inspection on a read-only plan                                   | `manual_review`       |
 | `account-state-mismatch` | the survey, when none of the tests for `expectedAccountState` fits any more  | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
 | `off-origin-redirect`   | the live guards, when a redirect by the site's server sent a tab to another origin, or a link opened one there. They stop neither | recorded only |
@@ -488,17 +507,21 @@ Result mapping:
 | `manual_review` | `other`     |
 | anything else   | `other`     |
 
-Nothing unrecognised ever maps to `passed`. Per-check `duration` is `0`, because the
+Nothing unrecognised ever maps to `passed`. A check's `message` is its `detail`. The
+status cannot say that a pass is not confirmed, or that a floor rule or the review
+lowered a result, so then the message starts with it: `pass (not confirmed): …` or
+`manual_review (was pass): …`. Per-check `duration` is `0`, because the
 judgment does not record it; the run's total lives on `results.summary.duration`,
 taken from `agentMeta.durationMs`.
 
 Fields CTRF has no home for go under the schema's own `extra` extension point:
-per check `cause`, `confidence`, `evidenceRefs`, `document`, `promise`, `note`,
-`skipReason`, and `demotedFrom`; per report `page`, `status`, `cause`, `summary`,
+per check `cause`, `confidence`, `evidenceRefs`, `document`, `liveRunPolicy`, `promise`,
+`note`, `skipReason`, and `demotedFrom`; per report `page`, `status`, `cause`, `summary`,
 `recommendedAction`, `source`, `planSource`, `specHash`, `targetPath`, `situation`,
 `coverage`, `evidence`, and `runnerEvidence`. `situation` is a summary here:
-`{ account, judged, notJudged, leftOut, fitting, stopped }`, without quotes of the
-account page. `fitting` is the number of tests that fit the account.
+`{ account, judged, notJudged, leftOut, fitting, unconfirmed, stopped }`, without quotes
+of the account page. `fitting` is the number of tests that fit the account, and
+`unconfirmed` names the tests that passed without the step that confirms.
 
 ## Limits
 

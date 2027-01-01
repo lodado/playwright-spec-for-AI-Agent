@@ -3,20 +3,22 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertPrivateProfileDir,
   connectExistingBrowser,
   ensurePrivateProfileDir,
   findFreePort,
   hasSessionProfile,
+  importChromium,
   launchAuthenticatedBrowser,
   runOperatorLogin,
   sessionProfilePath,
@@ -69,11 +71,18 @@ function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath, url 
       if (screenshotError) throw screenshotError;
       writeFileSync(path, "png");
     },
-    locator: () => ({ async ariaSnapshot() { return aria; } }),
+    locator: () => ({ async ariaSnapshot() { return aria; }, async evaluateAll() { return []; } }),
     video: () =>
       videoPath ? { async path() { return videoPath; } } : null,
   };
 }
+
+/** A trace without a picture: a zip with the one line `{"version":8,"type":"context-options"}` in its `trace.trace`. */
+const TRACE = Buffer.from(
+  "UEsDBAoAAAAAADEPIl6w2A9YJwAAACcAAAALAAAAdHJhY2UudHJhY2V7InZlcnNpb24iOjgsInR5cGUiOiJjb250ZXh0LW9wdGlvbnMifQpQSwECHgMKAAAAAAAxDyJesNgP" +
+  "WCcAAAAnAAAACwAAAAAAAAABAAAApIEAAAAAdHJhY2UudHJhY2VQSwUGAAAAAAEAAQA5AAAAUAAAAAAA",
+  "base64",
+);
 
 function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
   const calls: {
@@ -86,9 +95,12 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     cookiesAdded: any[][];
     addCookiesError?: Error;
     routeError?: Error;
+    /** What the browser writes of its requests when it closes, or null for a browser that died before. */
+    har: string | null;
+    trace: Buffer;
     openTab?: (page: ReturnType<typeof fakePage>) => void;
     openedTabs: Array<ReturnType<typeof fakePage>>;
-  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [] };
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [], har: '{"log":{"entries":[]}}', trace: TRACE };
   const context = {
     pages: () => [...pages, ...calls.openedTabs].filter(page => !page.isClosed()),
     on(event: string, listener: (page: ReturnType<typeof fakePage>) => void) {
@@ -102,7 +114,7 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
       async start() {},
       async stop({ path }: { path: string }) {
         calls.tracingStopped.push(path);
-        writeFileSync(path, "trace");
+        writeFileSync(path, calls.trace);
       },
     },
     async route(_pattern: string, handler: (route: any) => Promise<void>) {
@@ -111,6 +123,8 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     },
     async close() {
       calls.closed += 1;
+      const path = calls.launchOptions?.recordHar?.path;
+      if (path && calls.har !== null) writeFileSync(path, calls.har);
     },
     async addCookies(cookies: any[]) {
       if (calls.addCookiesError) throw calls.addCookiesError;
@@ -177,12 +191,24 @@ describe("qa browser session profile", () => {
     expect(() => assertPrivateProfileDir(root)).not.toThrow();
   });
 
-  it("rejects a group- or world-readable profile", () => {
+  it("rejects a missing profile, and a group- or world-readable one, for a person to mend", () => {
+    const refusal = (message: string) => expect.objectContaining({ message: expect.stringContaining(message), lasting: true });
     const root = makeRoot();
+    expect(() => assertPrivateProfileDir(root)).toThrow(refusal("No QA browser profile"));
+
     ensurePrivateProfileDir(root);
     chmodSync(sessionProfilePath(root), 0o755);
 
-    expect(() => assertPrivateProfileDir(root)).toThrow(/owner-only/);
+    expect(() => assertPrivateProfileDir(root)).toThrow(refusal("owner-only"));
+  });
+
+  it("says that Playwright is missing, and asks for no second attempt", async () => {
+    vi.doMock("@playwright/test", () => { throw new Error("Cannot find package '@playwright/test'"); });
+    try {
+      await expect(importChromium()).rejects.toMatchObject({ exitCode: 3, lasting: true, message: expect.stringContaining("npm i -D @playwright/test") });
+    } finally {
+      vi.doUnmock("@playwright/test");
+    }
   });
 
   it("finds a free loopback port", async () => {
@@ -490,25 +516,52 @@ describe("runner-owned evidence", () => {
     expect(existsSync(profileDir)).toBe(false);
   });
 
-  describe("the raw trace, which holds signed-in pages until it is saved", () => {
+  describe("the raw recordings, which hold signed-in pages and their requests", () => {
     async function launchWithTrace() {
       const root = makeRoot();
       ensurePrivateProfileDir(root);
       const evidenceDir = join(root, "evidence");
       const { session, calls } = await launch(root, { session: { evidenceDir } });
-      return { session, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
+      return { session, calls, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
     }
 
-    it("is kept owner-only, apart from the evidence, and removed on close", async () => {
-      const { session, evidenceDir, tracesDir } = await launchWithTrace();
+    it("are kept owner-only, apart from the evidence, and removed on close", async () => {
+      const { session, calls, evidenceDir, tracesDir } = await launchWithTrace();
 
       expect(tracesDir.startsWith(evidenceDir)).toBe(false);
+      expect(dirname(calls.launchOptions.recordHar.path)).toBe(tracesDir);
       expect(statSync(tracesDir).mode & 0o077).toBe(0);
       await session.close();
+      expect(calls.tracingStopped.map(dirname)).toEqual([tracesDir]);
       expect(existsSync(tracesDir)).toBe(false);
     });
 
-    it("is removed with the process when that ends before the session", async () => {
+    it("are kept apart from the evidence of the operator's browser too, and removed on close", async () => {
+      const evidenceDir = join(makeRoot(), "evidence");
+      const { calls, chromium } = fakeChromium(fakePage({}));
+      const session = await connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, evidenceDir });
+
+      const { tracePath } = await session.close();
+
+      const [rawTrace] = calls.tracingStopped;
+      expect(rawTrace.startsWith(evidenceDir)).toBe(false);
+      expect(existsSync(dirname(rawTrace))).toBe(false);
+      expect(tracePath).toBe(join(evidenceDir, "session-trace.zip"));
+      expect(existsSync(tracePath!)).toBe(true);
+    });
+
+    it("leave no trace in the evidence when its pictures cannot be told from the rest, and that is on record", async () => {
+      const { session, calls, evidenceDir } = await launchWithTrace();
+      calls.trace = Buffer.from("a format of a later Playwright, with a token");
+
+      const evidence = await session.close();
+
+      expect(evidence.tracePath).toBeNull();
+      expect(readdirSync(evidenceDir).filter(name => name.includes("trace"))).toEqual([]);
+      expect(evidence.violations).toEqual([{ kind: "capture-failed", detail: "tracing.stop: Playwright did not write a zip file." }]);
+    });
+
+    it("are removed with the process when that ends before the session", async () => {
       const before = new Set(process.listeners("exit"));
       const { tracesDir } = await launchWithTrace();
       expect(existsSync(tracesDir)).toBe(true);
@@ -534,9 +587,6 @@ describe("runner-owned evidence", () => {
     writeFileSync(produced, "webm");
 
     expect(session.cdpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(calls.launchOptions.recordHar.path).toBe(
-      join(evidenceDir, "dashboard-run1.har")
-    );
     expect(calls.launchOptions.args).toContain(
       "--remote-debugging-address=127.0.0.1"
     );
@@ -544,8 +594,9 @@ describe("runner-owned evidence", () => {
     const evidence = await session.close();
 
     expect(evidence.tracePath).toBe(join(evidenceDir, "dashboard-run1-trace.zip"));
-    expect(calls.tracingStopped).toEqual([evidence.tracePath]);
+    expect(existsSync(evidence.tracePath!)).toBe(true);
     expect(evidence.harPath).toBe(join(evidenceDir, "dashboard-run1.har"));
+    expect(existsSync(evidence.harPath!)).toBe(true);
     expect(evidence.videoPath).toBe(join(videosDir, "dashboard-run1.webm"));
     expect(existsSync(evidence.videoPath)).toBe(true);
     expect(evidence.screenshots).toEqual([
@@ -556,6 +607,19 @@ describe("runner-owned evidence", () => {
     ]);
     expect(evidence.violations).toEqual([]);
     expect(calls.closed).toBe(1);
+  });
+
+  // An adapter without live guards has its forbidden requests looked up in this file.
+  it("names no record of the requests when the browser left none, and says so", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { session, calls } = await launch(root, { session: { evidenceDir: join(root, "evidence") } });
+    calls.har = null;
+
+    const evidence = await session.close();
+
+    expect(evidence.harPath).toBeNull();
+    expect(evidence.violations).toEqual([{ kind: "capture-failed", detail: expect.stringContaining("har: ENOENT") }]);
   });
 
   it("closes the CDP-owning context once, even when close() is called twice", async () => {
@@ -661,6 +725,47 @@ describe("runner-owned evidence", () => {
     ]);
   });
 
+  describe("a write that is stopped on a page of one site", () => {
+    async function stopped(url: string, pageOrigin = "https://staging.acmecorp.com", ...otherOrigins: string[]) {
+      const root = makeRoot();
+      ensurePrivateProfileDir(root);
+      const { session, calls } = await launch(root, { session: { allowedOrigins: [pageOrigin, ...otherOrigins], blockMutations: true } });
+      const write = fakeRoute(url, "POST", { navigation: false });
+      await calls.routeHandler!(write);
+      expect(write.outcome).toEqual(["abort:blockedbyclient"]);
+      return session.evidence.violations;
+    }
+
+    it.each([
+      ["the host of the page", "https://staging.acmecorp.com/api/x", undefined],
+      ["an API on a host of its own", "https://api.acmecorp.com/api/x", undefined],
+      ["another port", "http://staging.acmecorp.com:8080/api/x", undefined],
+      // A name that does not tell whose server it is stays on the strict side.
+      ["another site under an ending of two parts, such as co.uk", "https://adverts.co.test/api/x", "https://shop.co.test"],
+      ["a server of the same private network", "http://api:4000/api/x", "http://web:3000"],
+      ["a name on this machine", "http://api.localhost:4000/api/x", "http://localhost:3000"],
+      ["an address without a name", "http://10.0.0.7:4000/api/x", undefined],
+      // So does the name of the page: a product that runs on this machine may keep its data elsewhere.
+      ["any other server, from a page on this machine", "https://api.acmecorp.com/api/x", "http://localhost:3000"],
+      ["any other server, from a page on an address without a name", "https://api.acmecorp.com/api/x", "http://127.0.0.1:3000"],
+      ["any other server, from a page in a private network", "https://api.acmecorp.com/api/x", "http://web:3000"],
+    ])("counts as a write to the product when it goes to %s", async (_case, url, pageOrigin) => {
+      expect(await stopped(url, pageOrigin)).toEqual([{ kind: "blocked-mutation", detail: "POST /api/x" }]);
+    });
+
+    it.each([
+      ["a statistics service", "https://www.statistics.test/collect?visitor=7", "https://www.statistics.test/collect"],
+      ["a site whose name only ends like the product's", "https://notacme.test/x", "https://notacme.test/x"],
+    ])("is told apart, with its address, when it goes to %s", async (_case, url, shown) => {
+      expect(await stopped(url, "https://staging.acme.test")).toEqual([{ kind: "blocked-off-site-mutation", detail: `POST ${shown}` }]);
+    });
+
+    it("counts as a write to the product when one of the product's own addresses has no name", async () => {
+      const allowedOrigins = ["https://staging.acme.test", "http://10.0.0.7:4000"];
+      expect(await stopped("https://api.other.test/api/x", ...allowedOrigins)).toEqual([{ kind: "blocked-mutation", detail: "POST /api/x" }]);
+    });
+  });
+
   it("records capture failures as violations instead of throwing", async () => {
     const root = makeRoot();
     ensurePrivateProfileDir(root);
@@ -730,5 +835,55 @@ describe("aria snapshot sanitizing", () => {
       "qa-suspicious-aria:"
     );
     expect(captured.violations[0].kind).toBe("suspicious-aria");
+  });
+});
+
+describe("an ARIA capture of a page that does not hold still", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const MOVED_ON = "locator.evaluateAll: Execution context was destroyed, most likely because of a navigation";
+  const CLOSED = "locator.evaluateAll: Target page, context or browser has been closed";
+
+  /** The page shows "hunter2", and `readPasswords` tells each time what its password fields hold. */
+  async function captureWhile(readPasswords: () => Promise<string[]>) {
+    const page = { ...fakePage({}), locator: () => ({ ariaSnapshot: async () => '- textbox "Key": hunter2', evaluateAll: readPasswords }) };
+    const { screenshots, ariaSnapshots, violations } = await captureSettledEvidence({ pages: () => [page] }, join(makeRoot(), "evidence"), "step1");
+    return { screenshots: screenshots.length, texts: ariaSnapshots.map(path => readFileSync(path, "utf8")), violations };
+  }
+
+  it.each([
+    ["does not answer", () => new Promise<string[]>(() => {}), 1],
+    ["moves on every second", () => new Promise<string[]>((_, reject) => { setTimeout(() => reject(new Error(MOVED_ON)), 1_000); }), 30],
+  ])("to be given up after 30 seconds, and nothing else of the capture, when the page %s", async (_case, read, times) => {
+    vi.useFakeTimers();
+    const readPasswords = vi.fn(read);
+    const capturing = captureWhile(readPasswords);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(await capturing).toEqual({
+      screenshots: 1, texts: [], violations: [{ kind: "capture-failed", detail: "step1-1 aria: the page did not answer within 30 seconds" }],
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readPasswords).toHaveBeenCalledTimes(times);
+  });
+
+  it("to be taken of the next address, when the page moves on while it is read", async () => {
+    const captured = await captureWhile(vi.fn().mockRejectedValueOnce(new Error(MOVED_ON)).mockResolvedValue([]));
+
+    expect(captured).toEqual({ screenshots: 1, texts: ['- textbox "Key": hunter2'], violations: [] });
+  });
+
+  it("to be a failed capture at once, when the page is closed while it is read", async () => {
+    const readPasswords = vi.fn().mockRejectedValue(new Error(CLOSED));
+
+    expect(await captureWhile(readPasswords)).toEqual({ screenshots: 1, texts: [], violations: [{ kind: "capture-failed", detail: `step1-1 aria: ${CLOSED}` }] });
+    expect(readPasswords).toHaveBeenCalledTimes(1);
+  });
+
+  it("to be without a password that somebody typed while the page was read", async () => {
+    const captured = await captureWhile(vi.fn().mockResolvedValueOnce([]).mockResolvedValue(["hunter2"]));
+
+    expect(captured.texts).toEqual(['- textbox "Key": [redacted]']);
   });
 });

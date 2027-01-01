@@ -14,7 +14,7 @@ import {
   isInterrupted,
 } from "./errors.mjs";
 import { decideSessions, listRunnerFiles, worstCause } from "./judge-verdict.mjs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 
 const RECORDING_LABELS = { tracePath: "trace", harPath: "har", videoPath: "video" };
 
@@ -25,9 +25,8 @@ export function tableCell(value) {
 
 export function renderMarkdown(judgment) {
   const checkRows = (judgment.checks ?? []).map(check => {
-    const demoted = check.demotedFrom ? ` (was ${check.demotedFrom})` : "";
     const detail = [check.detail, check.note && `Note: ${check.note}`].filter(Boolean).join(" ");
-    return `| ${[`${check.result}${demoted}`, check.cause, check.item, check.promise, detail].map(tableCell).join(" | ")} |`;
+    return `| ${[describeResult(check), check.cause, check.item, check.promise, detail].map(tableCell).join(" | ")} |`;
   });
 
   return [
@@ -154,9 +153,12 @@ export function buildJudgment({ run, plan, result, situation, lastJudged, judged
   // The checks below name the tests that were handed out.
   const { checkIds: _handedOut, ...account } = situation;
   const documentOf = new Map(plan.documents.flatMap(({ name, tests }) => tests.map(({ checkId }) => [checkId, name])));
-  const checks = decision.checks.map(check =>
-    documentOf.has(check.checkId) ? { ...check, document: documentOf.get(check.checkId) } : check
-  );
+  const policyOf = new Map(plan.plannedChecks.map(({ checkId, liveRunPolicy }) => [checkId, liveRunPolicy]));
+  const checks = decision.checks.map(check => ({
+    ...check,
+    ...(documentOf.has(check.checkId) ? { document: documentOf.get(check.checkId) } : {}),
+    ...(policyOf.get(check.checkId) ? { liveRunPolicy: policyOf.get(check.checkId) } : {}),
+  }));
   const judgedFrom = name => checks.filter(check => check.document === name && wasJudged(check)).length;
   // A session's own record misses what the survey saw, and what a try saw that broke.
   const { violations } = decision;
@@ -287,8 +289,9 @@ export function applyReview(judgment, { doubts, ...review }) {
 
 /**
  * Bounded retries with cause routing. A flapping login or an unparseable answer
- * is worth one more attempt; scenario checks are never silently re-judged, so a
- * completed judgment is returned as-is however bad it is.
+ * is worth one more attempt, a program that is not installed is not. Scenario
+ * checks are never silently re-judged, so a completed judgment is returned as-is
+ * however bad it is.
  *
  * `attempt` runs one judge attempt; `onRetry` receives the judge-retry entry
  * (attempt number, reason, error) for the shell to append to the ledger.
@@ -312,7 +315,7 @@ export async function executeWithRetries(attempt, { onRetry }) {
             : null;
       // On exhaustion the last real failure is what propagates — never a
       // synthesised "final attempt" verdict.
-      if (!kind || isInterrupted(error) || budget[kind] <= 0) throw error;
+      if (!kind || error.lasting || isInterrupted(error) || budget[kind] <= 0) throw error;
       budget[kind] -= 1;
       onRetry({ attempt: number, reason: kind, error: error.message });
     }

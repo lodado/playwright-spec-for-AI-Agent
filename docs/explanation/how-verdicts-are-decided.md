@@ -80,14 +80,22 @@ the page shows about it, and only then decides:
 | `pass` | A user gets what the title promises. Other wording, numbers, dates, names, order, or layout do not matter, unless the title is about them, as in "newest first". A difference in wording goes into `note`. |
 | `fail` | A user does not get it: the information or control is missing, is broken (`NaN`, `undefined`, empty, an error in its place), or contradicts what the page shows elsewhere. A 404 is a `fail`, and so is an error that the test's own step leads to. |
 | `skip`, `skipReason: "blocked"` | The content was never reached: a login form, access denied, a network or server error, loading that does not end. |
-| `skip`, `skipReason: "not-applicable"` | The test's precondition does not hold for this account or its data. |
-| `manual_review` | Two readings of the title lead to different results. |
+| `skip`, `skipReason: "not-applicable"` | The test's precondition does not hold for this account or its data, and the page shows that. |
+| `manual_review` | Two readings of the title lead to different results, or the promise is not kept and nothing on the page shows whether the precondition holds. |
 
 `Then` and `Never` in the spec document explain the title. Where the title leaves
 open what a user gets, as in "shows the details of the invoice", they say which
 content is meant, and a missing piece of it is a `fail`. A position, an order, or a
 layout that only they mention is not part of the promise: a list with the same
 content passes where `Then` speaks of a table.
+
+A test with the policy `safe-interaction-no-confirm` ends before the step that
+confirms, so nobody sees what that step brings. "Sending the report tells the user
+whether it was sent" then passes when the report can be opened and its send button
+is ready to press. Reports do not call that a plain pass: the table says
+`pass (not confirmed)`, and the head counts such tests under `Not confirmed`. If the
+last step is harmless on your staging site, give the test `safe-interaction`, and the
+judge takes it.
 
 These rules stand once, in `scripts/judge-rules.mjs`. The judge, the reviewer, and
 the [benchmark](../how-to/benchmark.md) are given the same sentences.
@@ -112,6 +120,12 @@ long as at least one other test was judged, and as long as the skip cites a capt
 of the page. Without evidence it is an ordinary skip. A control that is missing
 although the precondition holds is a `fail`, never a reason for a skip.
 
+Nor does the missing thing itself show that the precondition does not hold. Take a
+test that says "the page shows the cover its owner uploaded", and a page with the
+default cover. Either nobody uploaded one, or the cover got lost, and both look the
+same. So the judge looks for a place that tells, such as the page's settings. When
+there is none, the test is `manual_review`, and a person looks at it.
+
 ## Per-check floors
 
 A check's `result` is one of `pass`, `fail`, `skip`, or `manual_review`;
@@ -132,8 +146,12 @@ already gates the pass.
   reference does not count, because the capture is from another moment; or
 - a `detail` whose quoted strings (2+ characters, straight or curly quotes)
   all occur in one readable ARIA snapshot registered in this run. Matching
-  collapses whitespace, preserves case, and requires word boundaries, so
-  `"98 pts"` does not match `"198 pts"`. One kind of quote may begin inside a word.
+  preserves case and takes whole words and whole numbers only, so `"98 pts"`
+  matches neither `"198 pts"` nor `"1,098 pts"`, and `"$1"` does not match `"$1.50"`.
+  A space counts only between two digits: `"Minutes10"` matches
+  `"Minutes 10"`, but `"110"` does not match `"1 10"`. Two parts of a page have a space
+  between them in one reading of it and none in another.
+  One kind of quote may begin inside a word.
   Korean writes the honorific 님 as part of the name, and an agent is told to leave
   names out. So `"님은 Heron 요금제를 쓰고 있어요"` matches a screen that shows a name
   in front of it.
@@ -276,13 +294,24 @@ the runner-owned Playwright context, so the audited party cannot suppress them.
 | `off-origin-navigation` | `fail`, cause forced to `HARNESS_DEFECT` |
 | `unexpected-mutation` / `blocked-mutation` | `manual_review` |
 | `account-state-mismatch` | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
-| `off-origin-redirect`, `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
+| `off-origin-redirect`, `blocked-off-site-mutation`, `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
 
 A run that left the site under test can say nothing trustworthy about the
 target, hence `fail`. A write that landed on a read-only plan may have changed
 staging state, so a human has to look. A missing screenshot is not a product
 signal, so the violation itself is recorded without changing the verdict.
 The evidence rule can still demote a pass if its supporting capture is missing.
+
+`blocked-off-site-mutation` is a write to another site, which the live guards stop
+like every other. Most pages send one by themselves, to a statistics service, so it
+says nothing about the product. Another site is a host whose last two labels differ
+from those of every allowed origin: on a page of `staging.shop.test`, a write to
+`api.shop.test` is one to the product. So is one to a host whose name does not say
+whose it is: an IP address, `localhost`, or a name without a dot. When an allowed
+origin has such a host, as that of an app on your own machine has, every write counts
+as one to the product. Two sites under `co.uk` are taken for one. If your API is on
+another site than your pages, name its origin in
+[`allowedOrigins`](../reference/configuration.md#allowedorigins).
 
 `off-origin-redirect` is a tab that arrived at another origin past the live guards.
 These stop a link that leaves the site in the tab it is in. They stop neither a
@@ -303,7 +332,10 @@ while `spawnSync` holds the event loop, so the same two checks are applied to th
 recorded HAR after the run: off-origin `document` requests, and non-GET/HEAD
 requests to an allowed origin. The HAR does not say how a tab got somewhere, so
 there a redirect or a new tab counts as `off-origin-navigation` too, and fails the
-run. The reasoning behind that split is in
+run. A tab that a script opens with `window.open` is missing from that HAR, and so
+is everything it requests: nobody notices when it writes or leaves the site. An
+adapter that leaves the event loop free has no such gap. The reasoning behind that
+split is in
 [the pipeline explanation](./pipeline.md#the-adapter-seam).
 
 A violation counts for the whole run, also when it happened in a session that

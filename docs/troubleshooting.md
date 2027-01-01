@@ -33,6 +33,7 @@ spent. Add `--json` for machine-readable output.
 | `nothing, no test fits this account`                              | [No test fits the account](#no-test-fits-the-account)                        |
 | `nothing, every test that fits this account was skipped`          | [Every route redirects to login](#every-route-redirects-to-login)            |
 | The judge said `pass`, the run is `manual_review`                 | [The review took a pass back](#the-review-took-a-pass-back)                  |
+| `pass (not confirmed)`                                            | [What earns which result](./explanation/how-verdicts-are-decided.md#what-earns-which-result) |
 | `did not return valid JSON`                                       | [The agent output cannot be used](#the-agent-output-cannot-be-used)          |
 | `Malformed artifact` / `written by a newer version`               | [An artifact is malformed](#an-artifact-is-malformed-or-from-a-newer-version)|
 | `chain broken at entry N`                                         | [The run ledger chain is broken](#the-run-ledger-chain-is-broken)            |
@@ -445,13 +446,21 @@ Seeding the Aside session from /repo/playwright/.auth/user.json failed: the seed
 Check that the origin is reachable and the storage state is current.
 ```
 
+```
+The rented browser did not take the login of the storage state.
+
+Generate the storage state again, e.g. with `npx playwright test --project=setup`, and check that its cookies have a name, a value and a domain.
+```
+
 **What it means.** `staging.storageState` (or `pages.{page}.storageState`) is
 resolved against the project root and must point at a Playwright storage-state
-JSON with at least one cookie or one origin entry.
+JSON with at least one cookie or one origin entry. A browser that is rented from
+Browserbase refuses the whole login when one cookie in it is malformed.
 
 **What to do.** Re-generate the file with your e2e auth setup, or correct the
-path. The seed transcript is never printed, because it can carry session tokens
-— check the origin's reachability and the file's freshness instead.
+path. The seed transcript and the browser's own message are never printed, because
+they can carry session tokens — check the origin's reachability and the file's
+freshness instead.
 
 **Confirm.** `judge` prints
 `Session seeded from <path> (N cookie(s)).` before the run starts.

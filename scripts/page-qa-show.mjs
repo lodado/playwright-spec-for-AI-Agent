@@ -22,7 +22,7 @@ import {
   ensureProjectConfig,
   parsePageArg,
 } from "./page-qa-paths.mjs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 
 const MAX_DETAIL = 110;
@@ -81,7 +81,7 @@ function specStaleness(judgment, specPath) {
 }
 
 /** What only some checks carry: where one is from, and how its answer came about. */
-const OPTIONAL_CHECK_FIELDS = ["checkId", "document", "promise", "note", "demotedFrom", "skipReason"];
+const OPTIONAL_CHECK_FIELDS = ["checkId", "document", "liveRunPolicy", "promise", "note", "demotedFrom", "skipReason"];
 
 function collectChecks(judgment) {
   const checks = Array.isArray(judgment?.checks) ? judgment.checks : [];
@@ -206,7 +206,7 @@ function checkLines(report, { failedOnly = false } = {}) {
   }
   return table(
     checks.map(entry => [
-      entry.demotedFrom ? `${entry.result} (was ${entry.demotedFrom})` : entry.result,
+      describeResult(entry),
       entry.item,
       entry.cause || "-",
       entry.confidence || "-",
@@ -251,9 +251,11 @@ function listLines(heading, entries) {
 /** The account of the verdict. Here is the one place that names every test it left out. */
 function accountLines({ situation }) {
   if (!situation) return [];
+  const lines = situationLines(situation);
+  const width = Math.max(...lines.map(([label]) => label.length + 1));
   return [
     "Account:",
-    ...situationLines(situation).map(([label, text]) => `  ${`${label}:`.padEnd(11)} ${text}`),
+    ...lines.map(([label, text]) => `  ${`${label}:`.padEnd(width)} ${text}`),
     ...listLines("Left out", situation.leftOut.map(({ item, document, because }) => `${item} (${document}.md) — ${because}`)),
     ...listLines("Stopped while the account was read", situation.stopped),
     "",

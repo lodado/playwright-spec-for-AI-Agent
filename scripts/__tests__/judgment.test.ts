@@ -49,6 +49,7 @@ const SITUATION = {
     { name: "enterprise", readWhen: "The account is on Enterprise.", tests: 1, judged: 0 },
   ],
   leftOut: [{ checkId: "chk_b", item: "Shows the contract", document: "enterprise", because: PLAN }],
+  stopped: [],
 };
 
 /** The result of a run that had one AI session, as the judge shell hands it over. */
@@ -117,6 +118,25 @@ describe("buildJudgment as a fully evidenced passing run with an in-memory io", 
     expect(judgment.source).toBe("hermes-agent");
     expect(judgment.runnerEvidence).toEqual({ screenshots: [SHOT] });
     expect("agentMeta" in judgment).toBe(false);
+  });
+});
+
+describe("buildJudgment as a test whose policy stops before the step that confirms", () => {
+  const { plan, ...rest } = inputs({
+    result: oneSession({ ...PASSING_ANSWER, checks: [{ ...PASSING_ANSWER.checks[0], liveRunPolicy: "executable-interaction" }] }),
+  });
+  const plannedChecks = [{ ...planned("chk_a", "Open the dashboard"), liveRunPolicy: "judgment-interaction-no-confirm" }];
+  const judgment = buildJudgment({ ...rest, plan: { ...plan, plannedChecks } } as never, { io: memoryIo({ [SHOT]: "png" }) });
+
+  it("to carry the policy of the plan, whatever the agent writes about it", () => {
+    expect(judgment.checks[0]).toMatchObject({ result: "pass", liveRunPolicy: "judgment-interaction-no-confirm" });
+  });
+
+  it("to be a pass that no reader takes for a full one", () => {
+    const markdown = renderMarkdown(judgment);
+
+    expect(markdown).toContain("- Not confirmed: 1 test passed up to the step that confirms, where the policy stops the judge\n");
+    expect(markdown).toContain("| pass (not confirmed) | NONE | Open the dashboard |");
   });
 });
 

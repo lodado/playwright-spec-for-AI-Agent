@@ -66,13 +66,12 @@ describe("Browserbase isolated agent boundary", () => {
       import { ${ErrorType.name} } from ${JSON.stringify(errorsUrl)};
       export function run() {
         const endpoint = process.env.BROWSER_CDP_URL;
-        throw new ${ErrorType.name}('failed '+endpoint, { hint:'retry '+endpoint, cause:new Error(endpoint) });
+        throw new ${ErrorType.name}('failed '+endpoint, { hint:'retry '+endpoint, lasting:true, cause:new Error(endpoint) });
       }
     `);
     const error = await runBrowserbaseAgent(session, "inspect", null).catch(error => error);
     expect(error).toBeInstanceOf(ErrorType);
-    expect(error.exitCode).toBe(new ErrorType("test").exitCode);
-    expect(error.hint).toBe("retry [redacted]");
+    expect(error).toMatchObject({ exitCode: new ErrorType("test").exitCode, hint: "retry [redacted]", lasting: true });
     expect(error.cause).toBeUndefined();
     expect(`${formatQaError(error)} ${error.stack} ${JSON.stringify(error)}`).not.toContain(key);
     expect(`${formatQaError(error)} ${error.stack}`).not.toContain("private-session");

@@ -163,7 +163,7 @@ Two rules keep the loop honest, and both are your responsibility:
 | The page passes, but on an account the tests in the issue are not for | The issue stays open, and the log names the tests this run did not settle. |
 | Something else fails, but the run did not get to a test in the issue | The body is rewritten. What it said about that test stays under `## Earlier report — <title>`. |
 | The review broke, or does not stand behind the run | The passes of that run settle nothing, so the issue stays open. Checks that failed are filed as usual. A review that only took other answers back, or misses evidence for a test that did not pass, does not hold the rest back. |
-| The run left the site under test, or something tried to write on a read-only plan | The same: nobody knows what its passes are worth. |
+| The run left the site under test, or something tried to write to the product on a read-only plan | The same: nobody knows what its passes are worth. |
 | The judge never ran (quarantine, `HARNESS_DEFECT`) | Nothing is filed — that is ops work. Use `--include-harness` if your team wants it tracked as issues too. |
 | A check flips between runs | Filed with `qa:flaky` so the reader knows it may not reproduce. |
 

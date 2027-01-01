@@ -125,11 +125,15 @@ describe("owned remote session lifecycle", () => {
     const next = await launchBrowserbaseSession({ root: r, ...identity, client: api, connect: async () => connection() });
     await next.close();
   });
-  it("attaches the allocated session, records safe metadata, and releases once", async () => {
+  type Opening = { cdpUrl: string; signIn: (context: unknown) => Promise<void> };
+
+  it("attaches the allocated session, signs in, records safe metadata, and releases once", async () => {
     const r = root(), api = client(), attached = connection();
-    const connect = vi.fn(async () => attached);
-    const session = await launchBrowserbaseSession({ root: r, ...identity, client: api, connect, timeoutSeconds: 120 });
+    const connect = vi.fn(async ({ signIn }: Opening) => { await signIn(attached.context); return attached; });
+    const signIn = vi.fn(async () => {});
+    const session = await launchBrowserbaseSession({ root: r, ...identity, client: api, connect, timeoutSeconds: 120, signIn });
     expect(connect).toHaveBeenCalledWith(expect.objectContaining({ cdpUrl: expect.stringContaining("TOPSECRET") }));
+    expect(signIn).toHaveBeenCalledExactlyOnceWith(attached.context);
     expect(session.evidence.browserProvider).toMatchObject({ name: "browserbase", sessionId: "session-1" });
     expect(JSON.stringify(session.evidence)).not.toContain("TOPSECRET");
     await session.close(); await session.close();
@@ -138,6 +142,24 @@ describe("owned remote session lifecycle", () => {
   it("releases a session when CDP attach fails and suppresses credential-bearing errors", async () => {
     const api = client();
     await expect(launchBrowserbaseSession({ root: root(), ...identity, client: api, connect: async () => { throw Error("wss://host?apiKey=TOPSECRET"); } })).rejects.toThrow(/Browserbase/);
+    expect(api.releaseSession).toHaveBeenCalledTimes(1);
+  });
+  it("says that the login was refused, without a cookie in the message, and releases the session", async () => {
+    const api = client();
+    const connect = async ({ signIn }: Opening) => { await signIn({}); return connection(); };
+    const signIn = async () => { throw Error('Invalid cookie fields {"name":"session","value":"TOPSECRET"}'); };
+    const error = await launchBrowserbaseSession({ root: root(), ...identity, client: api, connect, signIn }).catch((cause: unknown) => cause) as EnvironmentError;
+    expect(error).toMatchObject({ exitCode: 3, message: "The rented browser did not take the login of the storage state.", hint: expect.stringContaining("storage state again") });
+    expect(`${error.stack} ${error.hint} ${error.cause}`).not.toContain("TOPSECRET");
+    expect(api.releaseSession).toHaveBeenCalledTimes(1);
+  });
+  it("does not blame the login when the browser goes away while it signs in", async () => {
+    const api = client();
+    const connect = async ({ signIn }: Opening) => { await signIn({ browser: () => ({ isConnected: () => false }) }); return connection(); };
+    const signIn = async () => { throw Error("Target page, context or browser has been closed"); };
+    await expect(launchBrowserbaseSession({ root: root(), ...identity, client: api, connect, signIn })).rejects.toMatchObject({
+      exitCode: 3, message: "Browserbase session could not be created or attached.", hint: expect.stringContaining("remote session availability"),
+    });
     expect(api.releaseSession).toHaveBeenCalledTimes(1);
   });
   it("releases and unlocks even if evidence capture fails", async () => {

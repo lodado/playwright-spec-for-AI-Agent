@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   chmodSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -27,7 +28,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
 import { reportableUrl } from "./judge-verdict.mjs";
-import { captureSettledEvidence } from "./qa-evidence.mjs";
+import { captureSettledEvidence, listRequests } from "./qa-evidence.mjs";
+import { keepPictures } from "./trace-pictures.mjs";
 
 export const SESSION_PROFILE_DIR = join(".private", "qa-browser-profile");
 
@@ -88,13 +90,13 @@ export function assertPrivateProfileDir(root = process.cwd()) {
   } catch (cause) {
     throw new EnvironmentError(
       `No QA browser profile at ${SESSION_PROFILE_DIR}.`,
-      { hint: "Run: npx playwright-spec-for-ai-agent login", cause }
+      { hint: "Run: npx playwright-spec-for-ai-agent login", lasting: true, cause }
     );
   }
   if ((stat.mode & 0o077) !== 0) {
     throw new EnvironmentError(
       "QA browser profile must be owner-only.",
-      { hint: `Run: chmod -R go-rwx ${SESSION_PROFILE_DIR}` }
+      { hint: `Run: chmod -R go-rwx ${SESSION_PROFILE_DIR}`, lasting: true }
     );
   }
   return path;
@@ -123,7 +125,7 @@ export async function importChromium() {
         "Install it (npm i -D @playwright/test && npx playwright install chromium)",
         "or pass --credentials-in-prompt to use the legacy prompt-credential flow.",
       ].join("\n"),
-      { cause }
+      { lasting: true, cause }
     );
   }
 }
@@ -233,6 +235,26 @@ function isMainFrameNavigation(request) {
 }
 
 /**
+ * Collects the addresses that tabs open, and returns them when it is asked. That has
+ * to be at the end: the first request of a new tab comes before the tab has a frame.
+ */
+function watchTabAddresses(context) {
+  const navigations = [];
+  context.on("request", request => {
+    if (request.isNavigationRequest()) navigations.push(request);
+  });
+  const isOfFrameInPage = request => {
+    try {
+      return request.frame().parentFrame() !== null;
+    } catch {
+      // A tab that was gone before it had a frame.
+      return false;
+    }
+  };
+  return () => new Set(navigations.filter(request => !isOfFrameInPage(request)).map(request => request.url()));
+}
+
+/**
  * Puts on record where a tab arrived past the guard, which stops neither a
  * redirect (Playwright hands a route only the request that it answers) nor a link
  * that opens another site in a new tab. It fails no run: an expired login ends on
@@ -252,6 +274,32 @@ function recordArrivalsOffSite(context, { allowed, violations }) {
     // A tab that a link opened is announced when it has arrived already.
     record(page.url());
   });
+}
+
+/**
+ * What the servers of one site have in common: `api.shop.test` and `www.shop.test`
+ * share it. Two sites under `co.uk` do as well, because only a list of such endings
+ * could tell them apart. It is null when the name does not say whose server it is,
+ * as for `api`, `api.localhost` and an address in numbers.
+ */
+function siteOf(address) {
+  const host = URL.canParse(address) ? new URL(address).hostname : "";
+  return /\.(?!localhost$)[a-z][a-z\d-]*$/.test(host) ? host.split(".").slice(-2).join(".") : null;
+}
+
+/**
+ * The record of a write that was stopped. One to the product means that
+ * something wrote where nothing may. A page sends one to another site by itself,
+ * to its statistics service, and that tells nothing about the product. When a name
+ * is missing on either side, nobody can tell, and it counts as one to the product.
+ */
+function describeStoppedWrite(method, url, allowed) {
+  const site = siteOf(url);
+  const productSites = [...allowed].map(siteOf);
+  const isElsewhere = productSites.length > 0 && ![site, ...productSites].includes(null) && !productSites.includes(site);
+  return isElsewhere
+    ? { kind: "blocked-off-site-mutation", detail: `${method} ${reportableUrl(url)}` }
+    : { kind: "blocked-mutation", detail: `${method} ${new URL(url).pathname}` };
 }
 
 /**
@@ -284,14 +332,11 @@ async function installRequestGuards(
         await route.abort("blockedbyclient");
         return;
       }
-      // A read-only run has no business writing anywhere — including
-      // analytics endpoints off the staging origin.
+      // A read-only run has no business writing anywhere, not even statistics
+      // to another site.
       const method = request.method();
       if (blockMutations && method !== "GET" && method !== "HEAD") {
-        violations.push({
-          kind: "blocked-mutation",
-          detail: `${method} ${new URL(url).pathname}`,
-        });
+        violations.push(describeStoppedWrite(method, url, allowed));
         await route.abort("blockedbyclient");
         return;
       }
@@ -301,6 +346,35 @@ async function installRequestGuards(
       await route.continue().catch(() => {});
     }
   });
+}
+
+/**
+ * Films the session with a Playwright trace. That holds more than pictures, and a
+ * signed-in page can have its login in the rest, so it stays in the private folder.
+ *
+ * @returns {Promise<() => Promise<void>>} ends the film and puts it into the evidence
+ */
+async function startFilm(context, { evidence, evidenceDir, label, privateDir }) {
+  const giveUp = (step, error) => {
+    evidence.violations.push({ kind: "capture-failed", detail: `tracing.${step}: ${describe(error)}` });
+    evidence.tracePath = null;
+  };
+  try {
+    await context.tracing.start({ screenshots: true, snapshots: false });
+  } catch (error) {
+    giveUp("start", error);
+    return async () => {};
+  }
+  evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
+  return async () => {
+    const rawTrace = join(privateDir, "trace.zip");
+    try {
+      await context.tracing.stop({ path: rawTrace });
+      writeFileSync(evidence.tracePath, keepPictures(readFileSync(rawTrace)));
+    } catch (error) {
+      giveUp("stop", error);
+    }
+  };
 }
 
 function firstVideo(context) {
@@ -320,12 +394,14 @@ function firstVideo(context) {
  * Returns `{ cdpUrl, capture, close, evidence }`; keep it open for the whole
  * agent run. `close()` resolves to the evidence summary.
  *
- * `evidenceDir` turns on the runner-owned capture set: a Playwright trace,
- * a HAR of every request, and a settled screenshot + aria snapshot per open
- * page taken just before teardown. `recordVideoDir` saves the session as webm,
- * renamed from Playwright's random filename to `<label>.webm` so the file maps
- * back to the run that produced it. `temporaryProfile` opens a browser that knows
- * no login instead of the operator's profile.
+ * `evidenceDir` turns on the runner-owned capture set: a film of the session as a
+ * Playwright trace, a HAR that lists every request, and a settled screenshot +
+ * aria snapshot per open page taken just before teardown. Evidence is passed on,
+ * so what signs in is left out of it.
+ * `recordVideoDir` saves the session as webm, renamed from Playwright's random
+ * filename to `<label>.webm` so the file maps back to the run that produced it.
+ * `temporaryProfile` opens a browser that knows no login instead of the
+ * operator's profile.
  *
  * ponytail: capture is exposed as `capture(label)` rather than driven on an
  * interval, because the hermes adapter runs the agent with spawnSync — a timer
@@ -354,17 +430,17 @@ export async function launchAuthenticatedBrowser({
   const profile = temporaryProfile
     ? createTemporaryFolder("qa-public-profile-")
     : { dir: assertPrivateProfileDir(root), remove: () => {} };
-  // Playwright's own folder for the raw trace outlives an interrupted run, and
-  // the trace shows signed-in pages.
-  const traces = evidenceDir ? createTemporaryFolder("qa-trace-") : null;
+  // What Playwright records holds the login. Its own folder for that outlives an
+  // interrupted run.
+  const recordings = evidenceDir ? createTemporaryFolder("qa-recording-") : null;
   const removeFolders = () => {
     profile.remove();
-    traces?.remove();
+    recordings?.remove();
   };
   try {
     return await launchIntoProfile(profile.dir, {
       recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
-      tracesDir: traces?.dir, removeFolders,
+      privateDir: recordings?.dir, removeFolders,
     });
   } catch (error) {
     removeFolders();
@@ -387,7 +463,7 @@ function createTemporaryFolder(prefix) {
 
 async function launchIntoProfile(profileDir, {
   recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
-  tracesDir, removeFolders,
+  privateDir, removeFolders,
 }) {
   const chromium = await chromiumFactory();
   const port = await findFreePort();
@@ -402,10 +478,12 @@ async function launchIntoProfile(profileDir, {
     ariaSnapshots: [],
     violations: [],
   };
+  // The evidence gets a list of the requests in its place.
+  const rawHar = evidenceDir ? join(privateDir, "requests.har") : null;
 
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
-    ...(tracesDir ? { tracesDir } : {}),
+    ...(privateDir ? { tracesDir: privateDir } : {}),
     // The CDP endpoint is loopback-only but UNAUTHENTICATED for as long as the
     // agent runs: any process running as this user can attach and drive the
     // authenticated session. Chromium and Playwright offer no authentication
@@ -416,8 +494,9 @@ async function launchIntoProfile(profileDir, {
       "--remote-debugging-address=127.0.0.1",
     ],
     ...(recordVideoDir ? { recordVideo: { dir: recordVideoDir } } : {}),
-    ...(evidence.harPath ? { recordHar: { path: evidence.harPath } } : {}),
+    ...(rawHar ? { recordHar: { path: rawHar, content: "omit" } } : {}),
   });
+  const listTabAddresses = watchTabAddresses(context);
 
   try {
     if (sessionCookies.length > 0) await context.addCookies(sessionCookies);
@@ -433,17 +512,7 @@ async function launchIntoProfile(profileDir, {
     throw error;
   }
 
-  if (evidenceDir) {
-    try {
-      await context.tracing.start({ screenshots: true, snapshots: true });
-      evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
-    } catch (error) {
-      evidence.violations.push({
-        kind: "capture-failed",
-        detail: `tracing.start: ${describe(error)}`,
-      });
-    }
-  }
+  const endFilm = evidenceDir ? await startFilm(context, { evidence, evidenceDir, label, privateDir }) : null;
 
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
@@ -463,17 +532,7 @@ async function launchIntoProfile(profileDir, {
     if (closed) return evidence;
     closed = true;
     await capture(`${label}-final`);
-    if (evidence.tracePath) {
-      try {
-        await context.tracing.stop({ path: evidence.tracePath });
-      } catch (error) {
-        evidence.violations.push({
-          kind: "capture-failed",
-          detail: `tracing.stop: ${describe(error)}`,
-        });
-        evidence.tracePath = null;
-      }
-    }
+    await endFilm?.();
     const video = recordVideoDir ? firstVideo(context) : null;
     try {
       await context.close();
@@ -483,6 +542,15 @@ async function launchIntoProfile(profileDir, {
         kind: "session-close-failed",
         detail: describe(error),
       });
+    }
+    if (rawHar) {
+      try {
+        const requests = listRequests(JSON.parse(readFileSync(rawHar, "utf8")), listTabAddresses());
+        writeFileSync(evidence.harPath, JSON.stringify(requests));
+      } catch (error) {
+        evidence.violations.push({ kind: "capture-failed", detail: `har: ${describe(error)}` });
+        evidence.harPath = null;
+      }
     }
     removeFolders();
     if (video) {
@@ -519,6 +587,8 @@ async function launchIntoProfile(profileDir, {
  * disconnects; it never closes the operator's browser. The request guards cover
  * every tab of that browser while the run is connected, because the agent can
  * switch between them.
+ *
+ * `signIn` gets the context of a browser that is not signed in yet.
  */
 export async function connectExistingBrowser({
   cdpUrl,
@@ -527,6 +597,7 @@ export async function connectExistingBrowser({
   allowedOrigins = [],
   siteOrigins = allowedOrigins,
   blockMutations = false,
+  signIn = async _context => {},
   chromiumFactory = importChromium,
 } = {}) {
   if (!cdpUrl) {
@@ -575,25 +646,19 @@ export async function connectExistingBrowser({
 
   const context = browser.contexts()[0] ?? (await browser.newContext());
   const operatorTabs = context.pages();
-  if (allowedOrigins.length > 0 || blockMutations) {
-    try {
+  try {
+    await signIn(context);
+    if (allowedOrigins.length > 0 || blockMutations) {
       await installRequestGuards(context, { allowedOrigins, blockMutations, violations: evidence.violations });
-    } catch (error) {
-      await browser.close();
-      throw error;
     }
+  } catch (error) {
+    await browser.close();
+    throw error;
   }
 
+  const recordings = evidenceDir ? createTemporaryFolder("qa-recording-") : null;
+  const endFilm = recordings ? await startFilm(context, { evidence, evidenceDir, label, privateDir: recordings.dir }) : null;
   if (evidenceDir) {
-    try {
-      await context.tracing.start({ screenshots: true, snapshots: true });
-      evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
-    } catch (error) {
-      evidence.violations.push({
-        kind: "capture-failed",
-        detail: `tracing.start: ${describe(error)}`,
-      });
-    }
     evidence.violations.push({
       kind: "capture-unavailable",
       detail: "HAR is not recorded for an attached browser (launch-time option).",
@@ -618,17 +683,8 @@ export async function connectExistingBrowser({
     if (closed) return evidence;
     closed = true;
     await capture(`${label}-final`);
-    if (evidence.tracePath) {
-      try {
-        await context.tracing.stop({ path: evidence.tracePath });
-      } catch (error) {
-        evidence.violations.push({
-          kind: "capture-failed",
-          detail: `tracing.stop: ${describe(error)}`,
-        });
-        evidence.tracePath = null;
-      }
-    }
+    await endFilm?.();
+    recordings?.remove();
     const seen = evidence.violations.length;
     const failures = await leaveTabs(context, { operatorTabs, siteOrigins });
     // What a page sends while it is left is not the agent's doing.

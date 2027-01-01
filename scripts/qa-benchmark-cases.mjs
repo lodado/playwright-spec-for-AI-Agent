@@ -4,13 +4,143 @@
  *
  * Every product, person and price is invented. The screens and their outcomes
  * come from an author who had seen neither the prompts nor the code, so the exam
- * does not repeat the examples the prompts were tuned with. Only the account
- * `plans-address-without-a-page` came later, from the author of the rules. Keep it
- * that way: change a case when its outcome is wrong, never because a model misses it.
+ * does not repeat the examples the prompts were tuned with. The six screens at the
+ * end, about a thing that is missing, came later from another such author. Only the
+ * account `plans-address-without-a-page` is by the author of the rules. Keep it that
+ * way: change a case when its outcome is wrong, never because a model misses it.
  *
  * Captures are Playwright ARIA snapshots, and `quote` is text on them that
  * settles the outcome.
  */
+
+/**
+ * The screens of one podcast for three owners. The page with the default cover is
+ * the same for all of them, and only its settings can tell whether a cover was uploaded.
+ */
+const podcastScreens = (...coverSettings) => [
+  `- banner:
+  - link "Pollenhorn home":
+    - /url: /
+  - searchbox "Search podcasts"
+  - button "Account menu"
+- main:
+  - img "Pollenhorn default cover"
+  - heading "Porridge and Pulleys" [level=1]
+  - text: By Wilma Garrick · 12 episodes
+  - paragraph: Two neighbours mend old machines and argue about breakfast.
+  - button "Share podcast"
+  - button "Podcast settings"
+  - heading "Episodes" [level=2]
+  - list "Episodes":
+    - listitem:
+      - text: 12. The clock that ran backwards · 29 December 2026 · 41 min
+      - button "Play episode 12"
+    - listitem:
+      - text: 11. Grease in the oats · 15 December 2026 · 38 min
+      - button "Play episode 11"`,
+  `- dialog "Your profile":
+  - heading "Your profile" [level=2]
+  - img "Portrait of Wilma Garrick"
+  - button "Change portrait"
+  - textbox "Display name": Wilma Garrick
+  - textbox "About you": Retired lift mechanic. I collect bent spoons.
+  - combobox "Clock":
+    - option "24 hours" [selected]
+    - option "12 hours"
+  - switch "Weekly listening summary" [checked]
+  - switch "Message me about new comments"
+  - text: 1 podcast of your own · 7 podcasts followed
+  - button "Cancel"
+  - button "Save profile" [disabled]`,
+  `- dialog "Podcast settings":
+  - heading "Podcast settings" [level=2]
+  - text: Porridge and Pulleys
+  - heading "Name and description" [level=3]:
+    - button "Name and description"
+  - heading "Cover picture" [level=3]:
+${coverSettings.join("\n")}
+  - heading "Episode list" [level=3]:
+    - button "Episode list" [expanded]
+  - region "Episode list":
+    - radiogroup "Order":
+      - radio "Newest first" [checked]
+      - radio "Oldest first"
+    - switch "Length of each episode" [checked]
+  - heading "Podcast link" [level=3]:
+    - button "Podcast link"
+  - button "Close"`,
+];
+
+const PODCAST_COVER = {
+  title: "The podcast page carries the cover picture its owner uploaded",
+  given: "The owner has uploaded a cover picture for this podcast",
+  then: "The owner's own cover picture stands at the top of the podcast page",
+  never: "The default cover in the place of the picture the owner uploaded",
+};
+
+/** The same for a reading group: only its settings can tell whether somebody hosts it too. */
+const readingGroupScreens = (...cohostSettings) => [
+  `- banner:
+  - link "또랑마루 홈":
+    - /url: /
+  - searchbox "모임 검색"
+  - button "내 메뉴"
+- main:
+  - heading "느린 겨울 읽기" [level=1]
+  - text: 2027년 1월 16일 토요일 오후 3시 · 2층 창가 방
+  - paragraph: 각자 고른 책을 두 시간 동안 조용히 읽고, 마지막에 한 문장씩 나눠요.
+  - heading "진행자" [level=2]
+  - list "진행자":
+    - listitem: 문해솔 · 모임장
+  - heading "참가 안내" [level=2]
+  - list "참가 안내":
+    - listitem: 참가비 12,000원
+    - listitem: 정원 8명 중 6명 신청
+    - listitem: 준비물은 읽을 책과 필기구예요
+  - heading "모임 소식" [level=2]
+  - paragraph: 2026년 12월 30일 · 따뜻한 차를 준비해 둘게요.
+  - button "모임 공유"
+  - button "모임 정보 수정"`,
+  [
+    `- dialog "모임 정보 수정":
+  - heading "모임 정보 수정" [level=2]
+  - textbox "모임 이름": 느린 겨울 읽기
+  - textbox "장소": 2층 창가 방
+  - spinbutton "정원": "8"
+  - combobox "신청 방식":
+    - option "바로 참가"
+    - option "승인 후 참가" [selected]`,
+    ...cohostSettings,
+    `  - region "준비물":
+    - paragraph: 읽을 책, 필기구
+    - button "준비물 변경"
+  - region "참가비":
+    - paragraph: 12,000원 · 모임 3일 전까지 전액 환불
+    - button "참가비 변경"
+  - switch "새 신청 알림" [checked]
+  - button "취소"
+  - button "저장" [disabled]`,
+  ].join("\n"),
+  `- menu "내 메뉴":
+  - text: 문해솔 님
+  - menuitem "내 프로필"
+  - menuitem "내가 여는 모임"
+  - menuitem "신청한 모임"
+  - menuitem "받은 초대"
+  - separator
+  - menuitem "참가비 정산"
+  - menuitem "알림 설정"
+  - separator
+  - menuitem "도움말"
+  - menuitem "로그아웃"`,
+];
+
+const READING_GROUP_COHOST = {
+  title: "모임 페이지의 진행자 목록에서 공동 진행자 이름도 볼 수 있어요",
+  given: "모임장이 초대한 공동 진행자가 초대를 수락했어요",
+  then: "진행자 목록에 모임장 이름과 공동 진행자 이름이 함께 보여요",
+  never: "공동 진행자가 빠지고 모임장 이름만 있는 진행자 목록",
+};
 
 /** Tests judged on a screen. Two captures are the page before and after the `when` steps. */
 export const SCREENS = [
@@ -1042,6 +1172,76 @@ export const SCREENS = [
     ],
     quote: "This is where your conversation with Odile begins",
     why: "The conversation has four messages and its beginning is on the screen, so there is nothing older to load.",
+  },
+
+  // ---- the thing the title is about is missing: what the account holds decides, and where that is not told, a person ----
+  {
+    ...PODCAST_COVER,
+    name: "podcast-cover-default-upload-not-told",
+    expected: "manual_review",
+    captures: podcastScreens('    - button "Cover picture"'),
+    quote: "Pollenhorn default cover",
+    why: "The page has the default cover, the settings section that would tell about an uploaded picture is closed, and the portrait in the profile is another picture. A podcast that never had a cover and one whose cover got lost would give exactly these screens.",
+  },
+  {
+    ...PODCAST_COVER,
+    name: "podcast-cover-default-although-uploaded",
+    expected: "fail",
+    captures: podcastScreens(
+      '    - button "Cover picture" [expanded]',
+      '  - region "Cover picture":',
+      "    - paragraph: kitchen-crane.jpg · uploaded 3 December 2026",
+      '    - button "Replace picture"',
+      '    - button "Remove picture"'
+    ),
+    quote: "kitchen-crane.jpg · uploaded 3 December 2026",
+    why: "The settings hold kitchen-crane.jpg as the cover of this podcast since 3 December 2026, yet the podcast page has the default cover. The owner did upload a picture and the page does not carry it.",
+  },
+  {
+    ...PODCAST_COVER,
+    name: "podcast-cover-default-none-uploaded",
+    expected: "not-applicable",
+    captures: podcastScreens(
+      '    - button "Cover picture" [expanded]',
+      '  - region "Cover picture":',
+      "    - paragraph: No picture uploaded yet",
+      "    - paragraph: JPG or PNG, up to 5 MB",
+      '    - button "Upload picture"'
+    ),
+    quote: "No picture uploaded yet",
+    why: "The settings say that no cover picture has been uploaded for this podcast, so the default cover is correct and the promise about an uploaded picture says nothing about this account.",
+  },
+  {
+    ...READING_GROUP_COHOST,
+    name: "reading-group-cohost-missing-invitation-not-told",
+    expected: "manual_review",
+    captures: readingGroupScreens(),
+    quote: "문해솔 · 모임장",
+    why: "The host list names only the leader, and neither the edit dialog nor the menu says anything about co-hosts of this group. A group that never had a co-host and one whose co-host got lost would give exactly these screens.",
+  },
+  {
+    ...READING_GROUP_COHOST,
+    name: "reading-group-cohost-missing-although-accepted",
+    expected: "fail",
+    captures: readingGroupScreens(
+      '  - region "공동 진행자":',
+      "    - paragraph: 배다온 · 2026년 12월 9일 초대 수락",
+      '    - button "공동 진행자 해제"'
+    ),
+    quote: "배다온 · 2026년 12월 9일 초대 수락",
+    why: "The edit dialog names 배다온 as co-host of this group, with the invitation accepted on 9 December 2026, but the host list on the group page has only the leader.",
+  },
+  {
+    ...READING_GROUP_COHOST,
+    name: "reading-group-cohost-missing-none-invited",
+    expected: "not-applicable",
+    captures: readingGroupScreens(
+      '  - region "공동 진행자":',
+      "    - paragraph: 아직 초대한 공동 진행자가 없어요",
+      '    - button "공동 진행자 초대"'
+    ),
+    quote: "아직 초대한 공동 진행자가 없어요",
+    why: "The edit dialog says that no co-host has been invited, so a host list with only the leader is correct and the promise about co-hosts says nothing about this group.",
   },
 ];
 

@@ -94,9 +94,10 @@ Run a CLI you are already signed in to: Claude Code (`claude -p`) or Codex
 | `QA_CODEX_MODEL`      | Codex's own default          | Passed as `-m`.                                                    |
 | `QA_AGENT_TIMEOUT_MS` | `600000`                     | Wall-clock bound on one AI session.                                |
 
-Both need `agent-browser` on `PATH` for the `judge` stage. The agent works only
-in the runner's browser, so `--credentials-in-prompt` is refused, and a page
-that needs a login needs the `login` command first.
+Both need `agent-browser` 0.44.0 or newer on `PATH` for the `judge` stage. An older
+one can report a press as done that never reached the control, so the run refuses it.
+The agent works only in the runner's browser, so `--credentials-in-prompt` is refused,
+and a page that needs a login needs the `login` command first.
 
 A staging page can contain text that tries to give the agent orders. What a
 session can reach is therefore fixed before it starts:
@@ -106,7 +107,7 @@ session can reach is therefore fixed before it starts:
 | Commands      | Four scripts of this package: `qa-browser.mjs`, `qa-checkpoint.mjs`, `qa-upload-fixture.mjs`, and `qa-read-document.mjs`. Everything else is refused. | Any command, inside Codex's sandbox. |
 | Files         | None: no file tool is on.                                             | Reads the system files, `node`, `agent-browser`, and this package's `scripts/`. The home folder and the project stay closed. Writes only to a throwaway folder. |
 | Network       | Only through the browser command.                                     | None. Only the runner's own socket folder is open.                                          |
-| Browser       | Looking, moving, and acting on the page. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
+| Browser       | Looking, moving, and acting on the page, also in another window size or in dark mode. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
 | Your settings | Not loaded: no personal or project settings, plugins, hooks, or MCP servers. | Not loaded (`--ignore-user-config`).                                                  |
 | Environment   | An allow-list. The other variables of your shell are not passed on, and a command that would put a variable or your home folder's path into the page is refused. | The same allow-list. Codex's shell can read what is on it. |
 
@@ -245,6 +246,11 @@ and requires the CLI's final answer on stdout. Use an output wrapper or custom
 adapter if your CLI version cannot meet that contract. These are configuration
 recipes, not a claim of live validation across CLI/MCP versions.
 
+When the CLI ends with any status but 0, `judge` tries the session again in a fresh
+browser, up to two times. It does not after 126 and 127, which a shell gives for a
+program that it may not run or cannot find. A wrapper can end with 127 itself for
+anything else that only you can fix.
+
 A CLI whose browser cannot attach to ours should leave `QA_AGENT_AUTH` unset. It
 then authenticates itself and the prompt carries staging credentials, which
 `judge` warns about. This mode is local-only and is rejected by Browserbase judge.
@@ -377,9 +383,11 @@ raise.
 | `QA_AI_ADAPTER=exec needs QA_AGENT_CMD (the agent CLI to run).`  | 3    | `exec` selected with no command.                            |
 | `The claude adapter works only in the runner's browser, and this run has none.` | 3 | `--credentials-in-prompt` was given, or the login profile is missing. The same for `codex`. |
 | `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
+| `agent-browser <version> is too old: …`                         | 3    | It is older than 0.44.0. Update it with `npm install -g agent-browser@latest`. |
+| `agent-browser does not say its version, …`                     | 3    | `agent-browser --version` printed no version number, or did not answer within 30 seconds. |
 | `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
-| `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |
+| `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow, without the prompt, which Codex repeats. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |
 | `<Adapter> timed out after <n>ms.`                              | 3    | Wall-clock bound hit.                                       |
 | `<Adapter> did not return valid JSON (required: …).`            | 4    | The CLI ran but its output is unusable.                     |
 

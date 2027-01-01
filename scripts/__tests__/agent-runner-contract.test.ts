@@ -303,6 +303,22 @@ describe("exec adapter", () => {
     expect(input).toContain("survey this account");
   });
 
+  it("to be: the reason a CLI gives, without the prompt it repeats first", () => {
+    vi.stubEnv("QA_AGENT_CMD", "codex exec -");
+    spawnSyncMock.mockImplementation((_command, _args, { input }) => spawnResult({ status: 1, stdout: "", stderr: `user\n${input}\nusage limit` }));
+
+    expect(() => runExecAgent("judge this page", 5, { browserTools: { url: "http://127.0.0.1:4100/", token: "tool-token" } }))
+      .toThrow(new EnvironmentError("exec (codex) failed (exit 1): usage limit"));
+  });
+
+  // A shell ends with 126 when it may not run a program, and with 127 when it does not find it.
+  it.each([[125, false], [126, true], [127, true], [128, false]])("to be: after exit %i a failure that only a person can mend: %s", (status, lasting) => {
+    vi.stubEnv("QA_AGENT_CMD", "./my-agent.sh");
+    spawnSyncMock.mockReturnValue(spawnResult({ status, stdout: "", stderr: "stopped" }));
+
+    expect(() => runExecAgent("judge this page", 5, {})).toThrow(expect.objectContaining({ exitCode: 3, lasting }));
+  });
+
   it("to be: never leaks an inherited checkpoint endpoint into a run without browser tools", () => {
     vi.stubEnv("QA_AGENT_CMD", "codex exec -");
     vi.stubEnv("QA_BROWSER_TOOLS_URL", "http://127.0.0.1:4100/");
@@ -320,6 +336,19 @@ describe("exec adapter", () => {
     vi.stubEnv("QA_AGENT_CMD", "");
     expect(() => runExecAgent("q", 5, {})).toThrow(/QA_AGENT_CMD/);
     expect(() => runExecAgent("q", 5, {})).toThrow(EnvironmentError);
+  });
+});
+
+describe("an adapter that lacks what only a person can set", () => {
+  it.each([
+    ["exec", "needs QA_AGENT_CMD", runExecAgent],
+    ["hermes", "Hermes model is not configured", runHermes],
+  ])("to be one refusal without a second attempt: %s", (_adapter, message, run) => {
+    vi.stubEnv("QA_AGENT_CMD", "");
+    vi.stubEnv("HERMES_INFERENCE_MODEL", "");
+    vi.stubEnv("HOME", dir);
+
+    expect(() => run("q", 5, {})).toThrow(expect.objectContaining({ exitCode: 3, message: expect.stringContaining(message), lasting: true }));
   });
 });
 

@@ -38,6 +38,7 @@ const RIGHT_ANSWERS = {
   fail: { status: "fail", result: "fail", cause: "PRODUCT_DEFECT" },
   blocked: { status: "manual_review", result: "skip", skipReason: "blocked", cause: "ENVIRONMENT_DEFECT" },
   "not-applicable": { status: "manual_review", result: "skip", skipReason: "not-applicable", cause: "NONE" },
+  manual_review: { status: "manual_review", result: "manual_review", cause: "SPEC_GAP" },
 };
 
 const captureName = index => `/recorded/screen-${index + 1}.yaml`;

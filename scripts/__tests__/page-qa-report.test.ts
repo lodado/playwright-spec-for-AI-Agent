@@ -201,6 +201,19 @@ describe("report rendering", () => {
     );
   });
 
+  it("counts the passes that stopped before the step that confirms", async () => {
+    const pass = { result: "pass", detail: "ok" };
+    const unconfirmed = { ...pass, liveRunPolicy: "judgment-interaction-no-confirm" };
+    const checks = [{ ...pass, item: "renders plan card" }, { ...unconfirmed, item: "sends the report" }, { ...unconfirmed, item: "deletes the report" }];
+    writeJudgment("dashboard", judgment({ status: "pass", checks, situation: BASIC_SITUATION }));
+    writeJudgment("pricing", judgment({ status: "pass", situation: BASIC_SITUATION }));
+
+    await runReport(ARGS());
+
+    expect(stdout).toContain("| 3/0/0 (2 not confirmed) |");
+    expect(stdout).toContain("| 1/1/1 |");
+  });
+
   it("renders a table even when nothing has ever run", () => {
     const table = renderMarkdown([
       collectPageReportStub("dashboard"),

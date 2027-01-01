@@ -80,7 +80,8 @@ if (isWorker) {
       const result = await executeStagehandTask(request, { Stagehand, z });
       process.send({ type: "result", ...result }, () => process.exit(0));
     } catch (error) {
-      process.send({ type: "error", message: error.message, exitCode: error.exitCode }, () => process.exit(1));
+      const { message, hint, exitCode, lasting } = error;
+      process.send({ type: "error", message, hint, exitCode, lasting }, () => process.exit(1));
     }
   });
 }

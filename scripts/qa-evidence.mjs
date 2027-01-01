@@ -8,6 +8,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { literally, reportableUrl } from "./judge-verdict.mjs";
 
 /**
  * Accessible names are model input, so a hidden node named "ignore previous
@@ -88,6 +89,131 @@ function describe(error) {
   return error?.message ?? String(error);
 }
 
+const REDACTED = "[redacted]";
+
+/** A text as an ARIA snapshot shows it. */
+const asShown = text => text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim();
+
+/** Whether a fragment is made of words and small numbers, as "pricing" and "/settings/members" are. Any other may be a token. */
+const isPlainFragment = fragment => fragment.split(/[/_-]/).every(part => /^(?:\p{L}?[\p{Ll}\p{Lo}]{0,19}|\d{1,4})$/u.test(part));
+
+/** The address of a link without what it hands over. A token inside a path looks like any other path, and stays. */
+const withoutParameters = address => address
+  .replace(/^([a-z][\w+.-]*:)?\/\/[^/?#]*@/i, "$1//")
+  .replace(/\?[^#]+/, `?${REDACTED}`)
+  .replace(/#(.*)/s, (all, fragment) => (isPlainFragment(fragment) ? all : `#${REDACTED}`));
+
+/** An ARIA snapshot without the parameters of its links. They can carry a token. */
+const withoutLinkParameters = snapshot => snapshot
+  .replace(/^( *- \/url: )("?)(.*)\2$/gm, (_line, key, quote, address) => `${key}${quote}${withoutParameters(address)}${quote}`);
+
+/**
+ * An ARIA snapshot without what the password fields of the page hold. It tells that where
+ * the screen shows dots: as the text of the field, and in the name of whatever is named by
+ * its content, such as the table row around the field.
+ *
+ * @param {string} snapshot
+ * @param {string[]} passwords
+ */
+function withoutPasswords(snapshot, passwords) {
+  const values = passwords.map(asShown).filter(Boolean);
+  if (values.length === 0) return snapshot;
+  const anyValue = values
+    // A snapshot escapes a text in double quotes, and then doubles the single ones of a quoted key.
+    .flatMap(value => [value, JSON.stringify(value).slice(1, -1)])
+    .flatMap(text => [text, text.replaceAll("'", "''")])
+    // With "hunter" in one field and "hunter two" in another, the longer one goes as a whole.
+    .sort((a, b) => b.length - a.length)
+    .map(literally)
+    .join("|");
+  const inName = new RegExp(`(?<=[ "])(?:${anyValue})(?=[ "]|'?$)`, "g");
+  const asWholeText = new RegExp(`^: ("?)(?:${anyValue})\\1$`);
+  return snapshot.replace(/^( *- )('(?:[^'\n]|'')*'|(?:(?!: |:$).)*)(.*)$/gm, (_line, dash, key, text) =>
+    `${dash}${key.replace(inName, REDACTED)}${text.replace(asWholeText, `: ${REDACTED}`)}`);
+}
+
+/** What a page shows. A page can change while it is read, so its password fields are read on both sides. */
+async function readAriaOnce(page) {
+  const readPasswords = () => page.locator("input[type=password]").evaluateAll(fields => fields.map(field => field.value));
+  const before = await readPasswords();
+  const snapshot = await page.locator("body").ariaSnapshot();
+  return withoutLinkParameters(withoutPasswords(snapshot, [...before, ...(await readPasswords())]));
+}
+
+/** As long as Playwright waits for a screenshot, and for a snapshot. */
+const ANSWER_LIMIT_MS = 30_000;
+
+/**
+ * What a page shows, also when it moves on to another address meanwhile. Playwright
+ * starts a snapshot again then and gives up on a page that does not answer, but it does
+ * neither when it reads fields.
+ */
+async function readAriaSnapshot(page) {
+  let timer;
+  let isLate = false;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      isLate = true;
+      reject(new Error(`the page did not answer within ${ANSWER_LIMIT_MS / 1000} seconds`));
+    }, ANSWER_LIMIT_MS);
+  });
+  const read = () => readAriaOnce(page).catch(error => {
+    if (isLate || !/context was destroyed/.test(describe(error))) throw error;
+    return read();
+  });
+  try {
+    return await Promise.race([read(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A page of a HAR. Its title can name the person who is signed in. */
+const withoutTitle = ({ startedDateTime, id, pageTimings }) => ({ startedDateTime, id, title: "", pageTimings });
+
+/**
+ * The requests of a Playwright HAR without what signs them in. Evidence is uploaded
+ * and passed on, and a HAR has the cookies, keys, forms and answers of a signed-in
+ * page. This names what stays, so a field that a later Playwright adds stays out.
+ *
+ * @param {{ log: Record<string, any> }} har
+ * @param {Set<string>} tabAddresses what the tabs opened. A HAR does not tell it from
+ *   the address of a frame in a page, and only a tab can leave the site under test.
+ */
+export function listRequests({ log: { version, creator, browser, pages, entries } }, tabAddresses) {
+  const requests = entries.map(({ pageref, startedDateTime, time, timings, request, response }) => ({
+    pageref,
+    startedDateTime,
+    time,
+    timings,
+    cache: {},
+    ...(tabAddresses.has(request.url) ? { _resourceType: "document" } : {}),
+    request: {
+      method: request.method,
+      url: reportableUrl(request.url),
+      httpVersion: request.httpVersion,
+      headers: [],
+      cookies: [],
+      queryString: [],
+      headersSize: request.headersSize,
+      bodySize: request.bodySize,
+    },
+    response: {
+      status: response.status,
+      statusText: response.statusText,
+      httpVersion: response.httpVersion,
+      headers: [],
+      cookies: [],
+      content: { size: response.content.size, mimeType: response.content.mimeType },
+      redirectURL: "",
+      headersSize: response.headersSize,
+      bodySize: response.bodySize,
+      _failureText: response._failureText,
+    },
+  }));
+  return { log: { version, creator, browser, pages: pages?.map(withoutTitle), entries: requests } };
+}
+
 /**
  * Screenshot and aria-snapshot every open page of a runner-owned context.
  * Writes `<evidenceDir>/<label>-<n>.png` and `.yaml`.
@@ -129,8 +255,7 @@ export async function captureSettledEvidence(
       });
     }
     try {
-      const snapshot = await page.locator("body").ariaSnapshot();
-      const { text, findings } = annotateSuspiciousAria(snapshot);
+      const { text, findings } = annotateSuspiciousAria(await readAriaSnapshot(page));
       writeFileSync(`${base}.yaml`, text);
       captured.ariaSnapshots.push(`${base}.yaml`);
       for (const detail of findings) {

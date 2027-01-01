@@ -22,13 +22,16 @@ export const EXIT_AGENT_OUTPUT = 4;
 export class QaError extends Error {
   /**
    * @param {string} message
-   * @param {{ exitCode?: number, hint?: string, cause?: unknown }} [options]
+   * @param {{ exitCode?: number, hint?: string, lasting?: boolean, cause?: unknown }} [options]
+   *   `lasting` says that another attempt would meet the same, because only a
+   *   person can remove the cause
    */
-  constructor(message, { exitCode = EXIT_USAGE, hint = "", cause } = {}) {
+  constructor(message, { exitCode = EXIT_USAGE, hint = "", lasting = false, cause } = {}) {
     super(message);
     this.name = new.target.name;
     this.exitCode = exitCode;
     this.hint = hint;
+    this.lasting = lasting;
     if (cause !== undefined) this.cause = cause;
   }
 }

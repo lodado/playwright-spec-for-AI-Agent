@@ -281,8 +281,17 @@ describe("unwrapHermesEnvelope", () => {
 });
 
 describe("finalizeAgentRun as a CLI that repeats its prompt before the reason it failed", () => {
-  const failed = (stderr: string) => () => finalizeAgentRun({ status: 1, stdout: "", stderr } as never, { adapterLabel: "Codex CLI" });
+  const failed = (stderr: string, prompt = "") => () => finalizeAgentRun({ status: 1, stdout: "", stderr } as never, { adapterLabel: "Codex CLI", prompt });
   const reason = "ERROR: You've hit your usage limit.";
+
+  it.each([
+    ["only what it said after the prompt", `${reason}\n${reason}\n`, `${reason}\n${reason}`],
+    ["everything when it said nothing after the prompt", "", "OpenAI Codex\nuser\nJudge the page.\nAnswer with JSON.\n"],
+  ])("to be %s", (_case, said, shown) => {
+    const prompt = "Judge the page.\nAnswer with JSON.\n";
+
+    expect(failed(`OpenAI Codex\nuser\n${prompt}${said}`, prompt)).toThrow(new EnvironmentError(`Codex CLI failed (exit 1): ${shown}`));
+  });
 
   it("to be the last lines only, from the start of a line", () => {
     const prompt = `${"p".repeat(99)}\n`.repeat(150);

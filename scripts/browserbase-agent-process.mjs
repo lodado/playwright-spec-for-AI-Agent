@@ -13,6 +13,7 @@ process.once("message", async ({ query, maxTurns, options }) => {
       stack: error?.stack,
       hint: error?.hint,
       exitCode: error?.exitCode,
+      lasting: error?.lasting,
     } });
   }
 });

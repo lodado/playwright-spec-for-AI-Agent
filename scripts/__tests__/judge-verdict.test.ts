@@ -295,6 +295,47 @@ describe("findCapturesOf as the quotes behind one claim", () => {
     expect(findIn(["님은 Heron 요금제를 쓰고 있어요"])).toEqual([TARGET]);
   });
 
+  const shows = (screen: string, quote: string) =>
+    findCapturesOf([quote], [TARGET], { fileExists: () => true, readText: () => `- text: ${screen}` }).length > 0;
+
+  // A quote of half a number is about another amount.
+  it.each([
+    ["1,500 credits left", "500 credits left"],
+    ["Credits left: 1,500", "Credits left: 1"],
+    ["Credits left: 1,500", "Credits left: 1,"],
+    ["1.5 hours left", "5 hours left"],
+    ["Total: $1.50", "Total: $1"],
+    ["Total: $1.50", "Total: $1."],
+  ])("to be nothing on %j for %j, which is only a part of the number", (screen, quote) => expect(shows(screen, quote)).toBe(false));
+
+  it.each([
+    ["3 items. 5 more", "3 items."],
+    ["Used 10, left 50", "Used 10, left 50"],
+    ["Renews 2027. 01. 02.", "Renews 2027.01.02."],
+    ["Total: $1. Paid", "Total: $1."],
+    ["Costs 1,500, paid", "Costs 1,500"],
+  ])("to be the capture of %j for %j, where the number ends", (screen, quote) => expect(shows(screen, quote)).toBe(true));
+
+  // The same label and number are "Minutes 10" in one reading of a page and "Minutes10" in another.
+  describe("with spaces at other places than in the capture", () => {
+    it.each([
+      ["Minutes 10 / 60", "Minutes10/60"],
+      ["Minutes10/60", "Minutes 10 / 60"],
+      ["10/60 minutes", "/ 60 minutes"],
+      ["Left:10", "Left:"],
+      ["남은 시간 10분", "남은시간 10 분"],
+    ])("to be the capture of %j for %j", (screen, quote) => expect(shows(screen, quote)).toBe(true));
+
+    it.each([
+      ["Minutes 100", "Minutes10"],
+      ["Minutes 1 10", "Minutes 110"],
+      ["Minutes 110", "Minutes 1 10"],
+      ["Product tour", "P r o"],
+      ["Minutes 10", " "],
+      ["Minutes 10", "  "],
+    ])("to be nothing on %j for %j, which is another text", (screen, quote) => expect(shows(screen, quote)).toBe(false));
+  });
+
   it.each([
     ["one of them is on no capture", ["Basic plan", "Enterprise plan"]],
     ["it is only part of a word", ["Start Pro"]],
@@ -462,10 +503,13 @@ describe("HAR violation analysis", () => {
     expect(decision.status).toBe("manual_review");
   });
 
-  it("records a capture failure without moving the verdict", () => {
+  it.each([
+    ["a capture failure", { kind: "capture-failed", detail: "tracing.stop" }],
+    ["statistics that were stopped", { kind: "blocked-off-site-mutation", detail: "POST https://www.statistics.example/collect" }],
+  ])("records %s without moving the verdict", (_case, violation) => {
     const decision = normalizeBrowseDecision(
       { status: "pass", checks: [passing("a")] },
-      { ...evidenceIo, violations: [{ kind: "capture-failed", detail: "tracing.stop" }], runnerEvidence: runnerEvidence() },
+      { ...evidenceIo, violations: [violation], runnerEvidence: runnerEvidence() },
     );
 
     expect(decision.status).toBe("pass");
