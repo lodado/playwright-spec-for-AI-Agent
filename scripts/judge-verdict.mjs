@@ -275,12 +275,17 @@ export function quotesIn(detail) {
     .map(match => (match[1] ?? match[2] ?? match[3]).replace(/\s+/g, " ").trim());
 }
 
+/** A text as the source of a pattern that matches this text and nothing else. */
+export const literally = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const NOT_INSIDE_A_WORD = "(?!(?<=[\\p{L}\\p{N}_])[\\p{L}\\p{N}_])";
+const NOT_INSIDE_A_NUMBER = "(?!(?<=\\p{N})[.,]\\p{N}|(?<=\\p{N}[.,])\\p{N})";
 
 /**
- * Whole words only, so that `Pro` is not found in `Product`. One word may be cut: an
- * agent that leaves a name out, as it is told to, quotes "minsu님은 Heron 요금제를 쓰고
- * 있어요" from the Korean honorific on, which is written as part of the name.
+ * Whole words and numbers only, so that `Pro` is not found in `Product`, and `500` not
+ * in `1,500`. One word may be cut: an agent that leaves a name out, as it is told to,
+ * quotes "minsu님은 Heron 요금제를 쓰고 있어요" from the Korean honorific on, which is
+ * written as part of the name.
  *
  * Spaces count only between digits. Two parts of a page have one between them in one
  * reading of it and none in another, but "1 10" is never "110".
@@ -288,8 +293,9 @@ const NOT_INSIDE_A_WORD = "(?!(?<=[\\p{L}\\p{N}_])[\\p{L}\\p{N}_])";
 function quotePattern(quote) {
   const startsBehindName = /^님\S* \S/.test(quote);
   const pieces = quote.match(/\p{N}+(?:\s+\p{N}+)*|[^\p{N}\s]/gu) ?? [];
-  const text = pieces.map(piece => piece.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).join("\\s*");
-  return new RegExp(`${startsBehindName ? "" : NOT_INSIDE_A_WORD}${text}${NOT_INSIDE_A_WORD}`, "u");
+  const text = pieces.map(piece => literally(piece).replace(/\s+/g, "\\s+")).join("\\s*");
+  const border = NOT_INSIDE_A_WORD + NOT_INSIDE_A_NUMBER;
+  return new RegExp(`${startsBehindName ? "" : border}${text}${border}`, "u");
 }
 
 function readAria(file, { ariaCache, readText, fileExists }) {

@@ -140,8 +140,9 @@ already gates the pass.
   reference does not count, because the capture is from another moment; or
 - a `detail` whose quoted strings (2+ characters, straight or curly quotes)
   all occur in one readable ARIA snapshot registered in this run. Matching
-  preserves case and takes whole words only, so `"98 pts"` does not match
-  `"198 pts"`. A space counts only between two digits: `"Minutes10"` matches
+  preserves case and takes whole words and whole numbers only, so `"98 pts"`
+  matches neither `"198 pts"` nor `"1,098 pts"`, and `"$1"` does not match `"$1.50"`.
+  A space counts only between two digits: `"Minutes10"` matches
   `"Minutes 10"`, but `"110"` does not match `"1 10"`. Two parts of a page have a space
   between them in one reading of it and none in another.
   One kind of quote may begin inside a word.
