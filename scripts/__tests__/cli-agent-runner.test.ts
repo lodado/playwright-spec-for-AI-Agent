@@ -126,7 +126,7 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     const { policy, stdin } = fake.call(cli);
     expect(policy.default).toBe("deny");
     expect(policy.allow).toContain("click");
-    for (const action of ["launch", "upload", "download", "evaluate", "screenshot", "pdf", "cookies_get", "state_save", "storage_get", "route"]) {
+    for (const action of ["launch", "upload", "download", "evaluate", "screenshot", "pdf", "cookies_get", "state_save", "storage_get", "route", "device", "offline", "headers"]) {
       expect(policy.allow).not.toContain(action);
     }
     expect(stdin).toContain(`"${join(scripts, "qa-browser.mjs")}"`);
@@ -143,6 +143,19 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     expect(named).toContain("get attr @eN href");
     // agent-browser refuses to press what a fixed bar covers, and suggests to use the bar instead.
     expect(named).toContain("scrollintoview @eN");
+  });
+
+  it("to be able to look at the page as a narrow, a wide and a dark one, and to measure what is on it", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const { policy, stdin } = fake.call(cli);
+    // What agent-browser calls the action of each command, as its own refusal names it.
+    for (const [command, action] of [["set viewport 320 720", "viewport"], ["set media dark", "emulatemedia"], ['get box "header img"', "boundingbox"]]) {
+      expect(stdin.match(/^Commands: .*$/m)![0]).toContain(` | ${command} `);
+      expect(policy.allow).toContain(action);
+    }
   });
 
   it.each([

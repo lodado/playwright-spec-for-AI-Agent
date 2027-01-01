@@ -42,7 +42,7 @@ const PAGE_ACTIONS = [
   "wait", "waitforloadstate", "waitforurl",
   "click", "dblclick", "fill", "type", "press", "keyboard", "select", "check", "uncheck", "hover", "focus",
   "scroll", "scrollintoview", "drag",
-  "tab_list", "tab_new", "tab_switch", "frame", "mainframe", "dialog", "viewport", "console", "errors",
+  "tab_list", "tab_new", "tab_switch", "frame", "mainframe", "dialog", "viewport", "emulatemedia", "console", "errors",
 ];
 
 export const AGENT_BROWSER_HINT =

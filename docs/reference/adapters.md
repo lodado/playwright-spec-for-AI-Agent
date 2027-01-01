@@ -107,7 +107,7 @@ session can reach is therefore fixed before it starts:
 | Commands      | Four scripts of this package: `qa-browser.mjs`, `qa-checkpoint.mjs`, `qa-upload-fixture.mjs`, and `qa-read-document.mjs`. Everything else is refused. | Any command, inside Codex's sandbox. |
 | Files         | None: no file tool is on.                                             | Reads the system files, `node`, `agent-browser`, and this package's `scripts/`. The home folder and the project stay closed. Writes only to a throwaway folder. |
 | Network       | Only through the browser command.                                     | None. Only the runner's own socket folder is open.                                          |
-| Browser       | Looking, moving, and acting on the page. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
+| Browser       | Looking, moving, and acting on the page, also in another window size or in dark mode. Reading cookies, storage, or requests, running scripts in the page, and leaving the site under test are denied. | The same. |
 | Your settings | Not loaded: no personal or project settings, plugins, hooks, or MCP servers. | Not loaded (`--ignore-user-config`).                                                  |
 | Environment   | An allow-list. The other variables of your shell are not passed on, and a command that would put a variable or your home folder's path into the page is refused. | The same allow-list. Codex's shell can read what is on it. |
 
