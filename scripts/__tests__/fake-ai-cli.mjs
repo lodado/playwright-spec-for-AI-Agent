@@ -79,20 +79,31 @@ function sandboxSource(closes) {
   }`;
 }
 
+/** What each CLI prints. Codex repeats its prompt first, and also writes its answer to the file after `-o`. */
+const PRINTS = {
+  claude: { first: "", answer: `process.stdout.write(JSON.stringify({ type: "result", result: text }));` },
+  codex: {
+    first: `process.stderr.write("user\\n" + stdin + "\\n");`,
+    answer: `process.stdout.write(text); if (process.argv.includes("-o")) writeFileSync(process.argv[process.argv.indexOf("-o") + 1], text);`,
+  },
+};
+
 function cliSource({ name, dir, ending, sandbox }) {
   return `#!${process.execPath}
 if (process.argv[2] === "sandbox") ${Array.isArray(sandbox) ? sandboxSource(sandbox) : `process.exit(${sandbox});`}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const browserRecord = ${JSON.stringify(join(dir, "agent-browser.json"))};
-const print = text => process.stdout.write(${name === "claude" ? `JSON.stringify({ type: "result", result: text })` : "text"});
+const policyFile = process.env.AGENT_BROWSER_ACTION_POLICY;
+const print = text => { ${PRINTS[name].answer} };
 let stdin = "";
 process.stdin.on("data", chunk => { stdin += chunk; }).on("end", () => {
   writeFileSync(${JSON.stringify(join(dir, `${name}.json`))}, JSON.stringify({
     args: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin,
-    policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
+    policy: policyFile ? JSON.parse(readFileSync(policyFile, "utf8")) : null,
   }));
   appendFileSync(${JSON.stringify(join(dir, "pids"))}, process.pid + "\\n");
   appendFileSync(${JSON.stringify(join(dir, "events"))}, "agent\\n");
+  ${PRINTS[name].first}
   ${ENDINGS[ending]}
 });
 `;

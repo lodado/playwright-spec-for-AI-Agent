@@ -303,6 +303,14 @@ describe("exec adapter", () => {
     expect(input).toContain("survey this account");
   });
 
+  it("to be: the reason a CLI gives, without the prompt it repeats first", () => {
+    vi.stubEnv("QA_AGENT_CMD", "codex exec -");
+    spawnSyncMock.mockImplementation((_command, _args, { input }) => spawnResult({ status: 1, stdout: "", stderr: `user\n${input}\nusage limit` }));
+
+    expect(() => runExecAgent("judge this page", 5, { browserTools: { url: "http://127.0.0.1:4100/", token: "tool-token" } }))
+      .toThrow(new EnvironmentError("exec (codex) failed (exit 1): usage limit"));
+  });
+
   it("to be: never leaks an inherited checkpoint endpoint into a run without browser tools", () => {
     vi.stubEnv("QA_AGENT_CMD", "codex exec -");
     vi.stubEnv("QA_BROWSER_TOOLS_URL", "http://127.0.0.1:4100/");

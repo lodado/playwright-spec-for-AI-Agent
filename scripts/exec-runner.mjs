@@ -149,5 +149,6 @@ export function runExecAgent(
     timeoutMs: timeout,
     timeoutHint:
       "Raise QA_AGENT_TIMEOUT_MS if the CLI legitimately needs longer.",
+    prompt: run.query,
   });
 }

@@ -297,9 +297,15 @@ export function writeAgentQueryArtifact(paths, query, secrets = []) {
   return queryPath;
 }
 
+/** What a CLI said after its prompt, which Codex repeats in full before it says why it stopped. */
+function withoutPrompt(printed, prompt) {
+  const repeated = prompt.trim();
+  return (repeated && printed.split(repeated).at(-1).trim()) || printed;
+}
+
 const REASON_CHARS = 1000;
 
-/** The end of what a failed CLI printed. Codex repeats the whole prompt first, and the reason comes last. */
+/** The end of what a failed CLI said: the reason comes last. */
 function lastLines(text) {
   if (text.length <= REASON_CHARS) return text;
   const end = text.trimEnd().slice(-REASON_CHARS);
@@ -327,6 +333,8 @@ export function finalizeAgentRun(
     timeoutMs = null,
     timeoutHint = "",
     installHint = "",
+    /** What the CLI was sent. It is left out of the message when the CLI fails. */
+    prompt = "",
     /** Called with the redacted output before exit-status handling. */
     inspect = null,
   } = {}
@@ -370,8 +378,9 @@ export function finalizeAgentRun(
   inspect?.(redactedCombinedOutput, rawPath);
 
   if (result.status !== 0) {
+    const said = withoutPrompt(stderr || stdout || "no output", prompt);
     throw new EnvironmentError(
-      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(stderr || stdout || "no output", secrets))}${where}`
+      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(said, secrets))}${where}`
     );
   }
 

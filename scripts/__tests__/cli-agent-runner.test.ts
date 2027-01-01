@@ -190,14 +190,15 @@ describe("the example that has Codex drive agent-browser under the exec adapter"
     expect(fake.leftovers().folders).toEqual([]);
   });
 
-  it("to be a model call with the first good one", () => {
-    run("agent-browser 0.44.0", { BROWSER_CDP_URL: CDP });
+  it.each([
+    ["with the first good one", "agent-browser 0.44.0", { BROWSER_CDP_URL: CDP }, true],
+    ["with any, in a stage without a browser", "agent-browser 0.43.0", {}, false],
+  ])("to be the model's answer %s", (_case, agentBrowserVersion, env, browses) => {
+    const { status, stdout } = run(agentBrowserVersion, env);
 
-    expect(fake.call("codex").stdin).toContain("BROWSER ACCESS");
-  });
-
-  it("to ask for no agent-browser at all in a stage without a browser", () => {
-    expect(run("agent-browser 0.43.0", {}).stderr).not.toContain("agent-browser");
+    expect({ status, stdout }).toEqual({ status: 0, stdout: '{"status":"pass","summary":"looked at the page"}' });
+    expect(fake.call("codex").stdin.includes("BROWSER ACCESS")).toBe(browses);
+    expect(fake.leftovers().folders).toEqual([]);
   });
 });
 
