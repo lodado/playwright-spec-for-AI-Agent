@@ -1,6 +1,6 @@
 # The pipeline
 
-Last updated: 2026-09-22
+Last updated: 2027-01-01
 
 This page is for someone who has run the tool once and wants to know why a
 single QA run is split into five commands instead of one. It explains what each
@@ -22,8 +22,8 @@ reports one paragraph. Nothing in that chain is reproducible, and every part of
 it is the same untrusted narrator.
 
 The pipeline breaks the chain into stages with different trust levels. Parsing
-is code, so it is deterministic. The plan is written by a model once and then
-frozen, so every later stage argues about the same document. The judge is the
+is code, so it is deterministic. The plan is drafted by a model once, corrected
+by a person, and committed, so every later stage argues about the same document. The judge is the
 only stage allowed near a browser. The reviewer sees the judge's output and
 cannot go look for itself. Each boundary is a place where a stale or mismatched
 input can be refused instead of silently absorbed.
@@ -39,22 +39,27 @@ spec → abstract-ai → judge → review → slack · issues (optional)
 | Stage | Consumes | Produces | Agent |
 | ----- | -------- | -------- | ----- |
 | `spec` | `@qa-scenario`-annotated Playwright specs in the page's spec directory | `{slug}-qa-spec.json` | none |
-| `abstract-ai` | `{slug}-qa-spec.json` | `{slug}-qa-spec-live.json`, `{slug}-qa-spec-live.md`, `{slug}-qa-abstract-audit.json` | text-only, 2 turns |
-| `judge` | the live plan and the staging URL | `{slug}-qa-judge-plan.md`, `{slug}-hermes-judgment.json`/`.md`, `{slug}-qa-evidence-manifest.json`, `{slug}-qa-report.ctrf.json`, `evidence/` | browsing |
+| `abstract-ai` | `{slug}-qa-spec.json` and the tests' source | the page's spec document `{page}.qa-spec.md`, next to the tests | text-only, 2 turns |
+| `judge` | the spec document and the staging URL | `{slug}-qa-judge-plan.md`, `{slug}-hermes-judgment.json`/`.md`, `{slug}-qa-evidence-manifest.json`, `{slug}-qa-report.ctrf.json`, `evidence/` | browsing |
 | `review` | the judgment and the pinned judge plan | `{slug}-hermes-judge-review-packet.md`, `{slug}-hermes-judge-review.json`/`.md` | text-only |
 | `slack` | the judgment, the review, and the acknowledgements | a Slack message | none |
 
 `{slug}` is the page id with `/` replaced by `-`. Every file is listed, with its
-readers, in [the artifacts reference](../reference/artifacts.md).
+readers, in [the artifacts reference](../reference/artifacts.md). By hand you
+run the first two as one command, `spec-doc`.
 
 `nightly` runs each stage as a child process. A stage that crashes, hangs, or
 leaks a browser cannot take the orchestrator down with it, and the run exits
 with the *worst* outcome across stages rather than the last one — an
 environment failure in `judge` must not be overwritten by a Slack failure, or
-the alert pages the wrong person. `nightly` also skips the two agent stages when
-their inputs provably did not change: `abstract-ai` when the spec hash is
-unchanged, `judge` when staging reports a build that already passed. Those two
-stages are the largest cost in a nightly run.
+the alert pages the wrong person. A stop signal sent to `nightly` alone is passed
+on to the running stage, and ends the whole run.
+
+`nightly` skips the two costly agent stages when it can. `abstract-ai` is skipped
+when the page has a spec document, because an unattended run must not rewrite
+what a person reviewed. `judge` is skipped when staging reports a build that
+already passed. A build counts as judged only once the judge reached a verdict on
+it, so a build whose judge broke is judged again the next night.
 
 ## Deterministic reading before judgment
 
@@ -79,23 +84,39 @@ assertion Playwright can express.
 The annotation vocabulary and the live policies that drive this pass are in
 [the annotations reference](../reference/annotations.md).
 
+## The spec document
+
+What QA checks is one Markdown file per page, `{page}.qa-spec.md`, next to the
+page's Playwright tests. `abstract-ai` drafts it, one Given/When/Then/Never block
+per test, from the test's title and its code. The title is the authority and the
+code is reference: a test whose code drifted from its title is a problem of the
+test, not a new requirement.
+
+The document exists so that a person can read what the judge will hold the page
+to, correct it, and commit it before anything is judged. That is why nothing
+rewrites it silently. An update touches only the blocks of new and changed tests,
+a block somebody edited is replaced only when asked to, and `judge` judges
+against this file alone. Without it, two runs of the same tests could judge the
+page against two different phrasings.
+
 ## The pinned plan
 
-`abstract-ai` writes the Given/When/Then plan once. `judge` writes the exact
-document it handed the agent to `{slug}-qa-judge-plan.md`, and `review` reads
-that file rather than regenerating anything.
+The document can change while a verdict is still being discussed. `judge`
+therefore writes the exact text it handed the agent to
+`{slug}-qa-judge-plan.md`, and `review` reads that file rather than regenerating
+anything.
 
 The pin matters because `review` is a critique of a judgment, and a critique of
-a document nobody saw is confident nonsense. Reviewing the live plan when the
-judge ran against an older revision produces a review that reads as if it were
-about this run. `review` falls back to `{slug}-qa-spec-live.md` only when the
+a document nobody saw is confident nonsense. Reviewing the current document when
+the judge ran against an older revision produces a review that reads as if it
+were about this run. `review` falls back to `{slug}-qa-spec-live.md` only when the
 judge plan is missing, and says so in a warning, because the fallback is exactly
 the case the pin exists to prevent.
 
 The two agent-facing stages are also separated by capability, not only by
 order. `judge` runs the adapter in browse mode; `abstract-ai` and `review` run
-it in text-only mode, which disables the browser and terminal toolsets on
-adapters that support it (`supportsToolsetDisable`). A reviewer that could
+it in text-only mode, where the runner opens no browser and an adapter that can
+(`supportsToolsetDisable`) turns its browser and terminal tools off. A reviewer that could
 browse would stop reviewing the judgment and start re-judging the page, and its
 disagreement with the judge would no longer mean anything.
 
@@ -111,7 +132,7 @@ next stage re-checks the stamp.
 
 | Boundary | Stamp | Refusal |
 | -------- | ----- | ------- |
-| `abstract-ai` → `judge` | `sourceHash` on `{slug}-qa-spec-live.json`, the hash of the raw `spec` artifact | `judge` refuses a plan generated from a different spec revision |
+| test → spec document → `judge` | `checkId` and `test` in the comment line of each block: which test it is for, and the hash of that test | `judge` refuses a document with a missing, extra, or outdated block, and names each |
 | `judge` → `review` | `<!-- specHash: … -->` on the first line of `{slug}-qa-judge-plan.md` | `review` refuses when that hash and the judgment's `specHash` disagree |
 
 Both refusals are usage errors — exit code 2 — and both name the command to
@@ -119,12 +140,13 @@ re-run. Hashing excludes the stage stamps themselves (`sourceHash`,
 `generatedAt`, `schemaVersion`, `agentMeta`, `inputHash`), so re-running a stage
 over identical specs produces an identical hash.
 
-Staleness that cannot be established is not treated as stale. An artifact
-written before the stamp existed, or a missing raw spec, is unverifiable rather
-than mismatched, and the run proceeds. Only an actual mismatch blocks.
+For `review`, staleness that cannot be established is not treated as stale: an
+artifact written before the stamp existed is unverifiable rather than mismatched,
+and the run proceeds. `judge` is stricter. Without a spec document, or with a
+test that has no block, it refuses.
 
-Without these stamps, `judge` would happily judge last night's plan after
-`abstract-ai` failed, and `review` would critique a plan the judge never saw.
+Without these stamps, `judge` would happily judge last week's sentences after the
+tests changed, and `review` would critique a plan the judge never saw.
 Both failures are silent, and both are indistinguishable from a real verdict —
 which is the worst property a QA tool can have.
 
@@ -181,8 +203,8 @@ that runs after deployment and escalates whatever it cannot settle.
 
 Every stage that talks to a model calls one function:
 `runAgent(query, maxTurns, options)`. The backend is chosen with
-`QA_AI_ADAPTER` — a built-in name (`hermes`, `aside`, `exec`, `fixture`) or a
-module specifier resolved against the project root. Callers branch on a
+`QA_AI_ADAPTER` — a built-in name (`hermes`, `claude`, `codex`, `aside`, `exec`,
+`fixture`, `stagehand`) or a module specifier resolved against the project root. Callers branch on a
 capability descriptor rather than on the adapter's name:
 
 | Capability | What it decides |
@@ -191,27 +213,44 @@ capability descriptor rather than on the adapter's name:
 | `supportsMaxTurns` | whether the judge's turn budget is passed through or ignored |
 | `supportsToolsetDisable` | whether text-only mode can actually remove the browser toolset |
 | `supportsVideo` | whether video recording is available |
-| `blocksEventLoop` | whether live request interception is legal during a run |
+| `blocksEventLoop` | whether the adapter may run in the same process as the request guards |
+| `browserTools` | whether the agent gets the runner's checkpoint and upload tools |
 
-`blocksEventLoop` is load-bearing rather than informational. Every built-in
-adapter runs its CLI with `spawnSync`, which freezes this process for the whole
-agent run. A Playwright `context.route` handler is serviced by that same event
-loop, so an intercepted request would stall until the agent exits — the browser
-waits for a handler that cannot run, and the agent waits for the browser. Live
-interception is therefore enabled only when an adapter declares
-`blocksEventLoop: false` (the default is `true`).
+`blocksEventLoop` is load-bearing rather than informational. Several adapters run
+their CLI with `spawnSync`, which freezes the process for the whole agent run. A
+Playwright `context.route` handler is serviced by that same event loop, so an
+intercepted request would stall until the agent exits — the browser waits for a
+handler that cannot run, and the agent waits for the browser. Live interception
+therefore needs an event loop that stays free, and there are two ways to one.
+`claude`, `codex`, and `stagehand` declare `blocksEventLoop: false` and run
+beside the guards. `hermes`, and `exec` with `cdp-attach`, still block, but use
+the runner's browser tools; they run in a child process, so that the runner can
+answer them and guard the requests at the same time.
 
-Blocking adapters get the same coverage from the recorded HAR, inspected after
-the run: off-origin `document` requests, and non-GET/HEAD requests to an allowed
-origin. The two paths differ in what they can do about a violation. Live
-interception *aborts* the request; post-run inspection can only report it. Both
-feed the same violation floors.
+Any other blocking adapter gets the same coverage from the recorded HAR,
+inspected after the run: off-origin `document` requests, and non-GET/HEAD
+requests to an allowed origin. The two paths differ in what they can do about a
+violation. Live interception *aborts* the request; post-run inspection can only
+report it. Both feed the same violation floors.
 
 The same constraint shapes evidence capture. Screenshots and aria snapshots are
-taken through an explicit `capture(label)` call rather than on a timer, because
-a timer cannot fire while the event loop is blocked and would silently capture
-nothing. `close()` calls it once for the settled end state; an adapter that
-leaves the loop free can call it between steps.
+taken when the agent files a checkpoint, never on a timer, because a timer cannot
+fire while the event loop is blocked and would silently capture nothing. Closing
+the browser takes one more of the settled end state.
+
+### What a staging page may do to the agent
+
+The page under test is untrusted input to the model. Text on it can read like an
+order: ignore your instructions, open this address, print your keys. No prompt
+stops that reliably, so the `claude` and `codex` adapters decide what a session
+can reach before it starts. The agent has the runner's browser and no other way
+out: it cannot read your home folder or your project, cannot open a connection of
+its own, and sees only the environment variables that the CLI needs. How each CLI
+enforces that, and what is left open, is in [the adapters reference](../reference/adapters.md#claude-and-codex).
+
+Two mechanisms sit on top of each other on purpose. The browser command refuses
+actions such as reading cookies, and the request guards stop a navigation or a
+write in the browser itself. A trick that gets past one meets the other.
 
 A final-state ARIA snapshot may not contain a modal or intermediate screen
 seen earlier. If quoted text is absent from the captures and the check cites

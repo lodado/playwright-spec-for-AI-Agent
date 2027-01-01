@@ -236,6 +236,18 @@ describe("normalizeAbstractAiResult", () => {
     expect(normalizeAbstractAiResult(baseSpec, { livePlan: formatted }).ok).toBe(true);
   });
 
+  it("ties each block to its test when two files plan the same title in one scenario", () => {
+    const [scenario] = baseSpec.scenarios;
+    const spec = { ...baseSpec, scenarios: ["a.spec.ts", "b.spec.ts"].map(sourceFile => ({ ...scenario, sourceFile })) };
+    const result = normalizeAbstractAiResult(spec, {
+      livePlan: `${validPlan}\n\n${validPlan.replace("a numeric score", "a letter grade")}`,
+    });
+
+    expect(result.audit.coverage).toMatchObject({ planned: 2, addressed: 2, missing: [] });
+    expect(new Set(result.blocks.map(block => block.identity)).size).toBe(2);
+    expect(result.blocks.map(block => block.body.includes("a letter grade"))).toEqual([false, true]);
+  });
+
   it("prefers the adapter-reported model over the legacy env var", () => {
     const result = normalizeAbstractAiResult(baseSpec, {
       livePlan: validPlan,
@@ -255,7 +267,23 @@ describe("abstract-ai stage", () => {
     "--page=dashboard",
     `--project-root=${root}`,
     "--output-dir=out/{page}",
+    "--spec-dir=e2e/{page}",
   ];
+
+  const docPath = () => join(root, "e2e", "dashboard", "dashboard.qa-spec.md");
+  const readDoc = () => readFileSync(docPath(), "utf8");
+  const writeTest = (body: string) =>
+    writeFileSync(
+      join(root, "e2e", "dashboard", "dashboard.spec.ts"),
+      `// @qa-scenario: ACTIVE\ntest("shows score", async ({ page }) => {\n  ${body}\n});\n`,
+    );
+  /** Run the stage and say whether it called the agent. */
+  const runStage = async (...flags: string[]) => {
+    rmSync(rawOutputPath(), { force: true });
+    resetProjectConfigForTests();
+    await runAbstractAi([...argv(), ...flags]);
+    return existsSync(rawOutputPath());
+  };
 
   const inputSpec = {
     schemaVersion: 1,
@@ -292,6 +320,8 @@ describe("abstract-ai stage", () => {
     fixtureDir = join(root, "fixtures");
     mkdirSync(outputDir, { recursive: true });
     mkdirSync(fixtureDir, { recursive: true });
+    mkdirSync(join(root, "e2e", "dashboard"), { recursive: true });
+    writeTest('await expect(page.getByTestId("score")).toBeVisible();');
 
     writeFileSync(
       join(outputDir, "dashboard-qa-spec.json"),
@@ -330,8 +360,12 @@ describe("abstract-ai stage", () => {
   const rawOutputPath = () =>
     join(outputDir, "dashboard-hermes-abstract-raw-output.txt");
 
-  it("stamps the input hash and prompt revision, then reuses them", async () => {
-    await runAbstractAi(argv());
+  it("to write the document next to the tests and its copy with the provenance stamps", async () => {
+    expect(await runStage()).toBe(true);
+
+    expect(readDoc()).toContain("### ACTIVE — shows score");
+    expect(readDoc()).toContain("Policy: readonly · Source: dashboard.spec.ts");
+    expect(readDoc()).toContain("Then: a numeric score is displayed");
 
     const live = read("dashboard-qa-spec-live.json");
     expect(live.sourceHash).toMatch(/^sha256:/);
@@ -339,92 +373,117 @@ describe("abstract-ai stage", () => {
     expect(read("dashboard-qa-abstract-audit.json")).toMatchObject({
       reused: false,
       adapter: "fixture",
-      promptRev: ABSTRACT_PROMPT_REV,
       coverage: { planned: 1, addressed: 1 },
+      document: docPath(),
+      written: ["shows score"],
     });
 
-    const markdown = readFileSync(
-      join(outputDir, "dashboard-qa-spec-live.md"),
-      "utf8",
-    );
-    expect(markdown.startsWith("---\n")).toBe(true);
-    expect(markdown).toContain(`sourceHash: ${live.sourceHash}`);
-    expect(markdown).toContain(`promptRev: ${ABSTRACT_PROMPT_REV}`);
-    expect(markdown).toContain("Never:");
+    const copy = readFileSync(join(outputDir, "dashboard-qa-spec-live.md"), "utf8");
+    expect(copy.startsWith("---\n")).toBe(true);
+    expect(copy).toContain(`sourceHash: ${live.sourceHash}`);
+    expect(copy).toContain("Then: a numeric score is displayed");
+    expect(copy).not.toContain("<!-- qa-spec");
+  });
 
-    // An old prompt revision must regenerate even when the source is unchanged.
-    writeFileSync(join(outputDir, "dashboard-qa-spec-live.json"), JSON.stringify({ ...live, promptRev: "4.1.0" }));
-    rmSync(rawOutputPath());
-    resetProjectConfigForTests();
-    await runAbstractAi(argv());
-    expect(existsSync(rawOutputPath())).toBe(true);
-    expect(read("dashboard-qa-spec-live.json").promptRev).toBe(ABSTRACT_PROMPT_REV);
+  it("to make no agent call and change no byte while the tests are unchanged", async () => {
+    await runStage();
+    const before = readDoc();
 
-    // Same input and current revision must reuse without another agent call.
-    rmSync(rawOutputPath());
-    resetProjectConfigForTests();
-    await runAbstractAi(argv());
+    expect(await runStage()).toBe(false);
+    expect(readDoc()).toBe(before);
+    expect(read("dashboard-qa-abstract-audit.json")).toMatchObject({ reused: true, written: [] });
+  });
 
+  it("to keep a person's correction without an agent call, and put it in the copy", async () => {
+    await runStage();
+    writeFileSync(docPath(), readDoc().replace("a numeric score is displayed", "a score from 0 to 100 is displayed"));
+
+    expect(await runStage()).toBe(false);
+    expect(readDoc()).toContain("a score from 0 to 100 is displayed");
+    expect(readFileSync(join(outputDir, "dashboard-qa-spec-live.md"), "utf8")).toContain("a score from 0 to 100");
+  });
+
+  it("to call the agent again under --force", async () => {
+    await runStage();
+    expect(await runStage("--force")).toBe(true);
+  });
+
+  it("to call the agent again when the test's body changed", async () => {
+    await runStage();
+    writeTest('await expect(page.getByRole("meter")).toBeVisible();');
+    expect(await runStage()).toBe(true);
+  });
+
+  it("to stop as usage, with no agent call and no write, when the changed test's block was edited", async () => {
+    await runStage();
+    const edited = readDoc().replace("a numeric score is displayed", "a score from 0 to 100 is displayed");
+    writeFileSync(docPath(), edited);
+    writeTest('await expect(page.getByRole("meter")).toBeVisible();');
+
+    await expect(runStage()).rejects.toMatchObject({
+      exitCode: 2,
+      message: expect.stringContaining("shows score"),
+      hint: expect.stringContaining("--on-conflict=keep"),
+    });
     expect(existsSync(rawOutputPath())).toBe(false);
-    expect(read("dashboard-qa-abstract-audit.json")).toMatchObject({
-      reused: true,
-      coverage: { planned: 1, addressed: 1 },
-    });
+    expect(readDoc()).toBe(edited);
+
+    expect(await runStage("--on-conflict=keep")).toBe(false);
+    expect(readDoc()).toContain("a score from 0 to 100 is displayed");
+    expect(await runStage()).toBe(false);
   });
 
-  it("--force regenerates even when the input is unchanged", async () => {
-    await runAbstractAi(argv());
-    rmSync(rawOutputPath());
-    resetProjectConfigForTests();
-
-    await runAbstractAi([...argv(), "--force"]);
-
-    expect(existsSync(rawOutputPath())).toBe(true);
-    expect(read("dashboard-qa-abstract-audit.json").reused).toBe(false);
+  it("to refuse an unknown --on-conflict value as usage", async () => {
+    await expect(runStage("--on-conflict=mine")).rejects.toMatchObject({ exitCode: 2 });
   });
 
-  it("re-runs the agent when the input spec changed", async () => {
-    await runAbstractAi(argv());
-    rmSync(rawOutputPath());
-
+  it("to ask only for the test that has no block, and again next time when none came back", async () => {
+    await runStage();
+    const kept = readDoc();
+    const added = {
+      checkId: "shows-plan",
+      title: "shows plan",
+      stagingMode: "read-only",
+      liveRunPolicy: "executable-readonly",
+      livePolicyAnnotation: "readonly",
+      expectations: [],
+    };
+    const [scenario] = inputSpec.scenarios;
     writeFileSync(
       join(outputDir, "dashboard-qa-spec.json"),
-      JSON.stringify(
-        {
-          ...inputSpec,
-          scenarios: [
-            {
-              ...inputSpec.scenarios[0],
-              tests: [
-                { ...inputSpec.scenarios[0].tests[0], title: "shows score" },
-                {
-                  checkId: "shows-plan",
-                  title: "shows plan",
-                  stagingMode: "read-only",
-                  liveRunPolicy: "executable-readonly",
-                  livePolicyAnnotation: "safe-interaction",
-                  expectations: [],
-                },
-              ],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
+      JSON.stringify({ ...inputSpec, scenarios: [{ ...scenario, tests: [...scenario.tests, added] }] }),
     );
-    resetProjectConfigForTests();
+    // The recorded answer only knows "shows score", which was not asked for.
+    await expect(runStage()).rejects.toMatchObject({ exitCode: 4 });
+    expect(readDoc()).toBe(kept);
+    const query = readFileSync(join(outputDir, "dashboard-hermes-abstract-query.txt"), "utf8");
+    expect(query).toContain('"title": "shows plan"');
+    expect(query).not.toContain('"title": "shows score"');
 
-    await runAbstractAi(argv());
+    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: "No tests to plan." }));
+    expect(await runStage()).toBe(true);
+    expect(readDoc()).toContain("this check was never planned");
+    expect(read("dashboard-qa-abstract-audit.json").coverage).toMatchObject({ planned: 1, addressed: 0, missing: ["shows plan"] });
+    expect(await runStage()).toBe(true);
+  });
 
-    expect(existsSync(rawOutputPath())).toBe(true);
-    const audit = read("dashboard-qa-abstract-audit.json");
-    expect(audit.reused).toBe(false);
-    expect(audit.coverage).toMatchObject({
-      planned: 2,
-      addressed: 1,
-      missing: ["shows plan"],
-    });
+  it.each(["## FREE", "### ACTIVE", "# Notes"])("to not take the agent's own heading %s for an edit by a person", async (heading) => {
+    const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
+    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: `${livePlan}\n\n${heading}\n\nMore about this group.\n` }));
+    await runStage();
+
+    expect(readDoc()).not.toContain("More about this group.");
+    // An edited block would stop --force with a conflict.
+    expect(await runStage("--force")).toBe(true);
+  });
+
+  it("to leave the document alone when the agent answers with nothing", async () => {
+    await runStage();
+    const before = readDoc();
+    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: "" }));
+
+    await expect(runStage("--force")).rejects.toMatchObject({ exitCode: 4 });
+    expect(readDoc()).toBe(before);
   });
 });
 

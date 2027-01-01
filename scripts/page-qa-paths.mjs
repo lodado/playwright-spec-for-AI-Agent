@@ -76,6 +76,14 @@ export function resolveSpecDir(page) {
   return resolveSpecDirForPage(page);
 }
 
+/**
+ * The committed spec document. It sits next to the tests it describes, not in
+ * the output directory, which holds run artifacts and is usually git-ignored.
+ */
+export function resolveSpecDocPath(page) {
+  return join(resolveSpecDir(page), `${pageSlug(page)}.qa-spec.md`);
+}
+
 export function formatSpecDirLabel(page) {
   const config = getProjectConfig();
   const specDir = resolveSpecDir(page);

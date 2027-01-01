@@ -5,7 +5,7 @@ description: >-
   job summary. With `--with-issues` in extra-args it also files one GitHub issue
   per page that still needs action, which needs `permissions: issues: write` and
   the github-token input. This action does NOT install the agent CLI it drives
-  (hermes-agent, aside, or whatever QA_AGENT_CMD points at) and does NOT provide
+  (hermes-agent, claude, codex, aside, or whatever QA_AGENT_CMD points at) and does NOT provide
   its credentials or the staging account — install and authenticate the backend
   in your own steps before calling this action.
 author: lodado

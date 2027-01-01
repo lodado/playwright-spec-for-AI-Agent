@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { describeAdapter } from '../ai-agent-adapter.mjs';
 import { inspectUploadFixtures, preflightUploads } from '../qa-upload-preflight.mjs';
 
 const mocks = vi.hoisted(() => ({ run: vi.fn() }));
@@ -12,15 +13,11 @@ writeFileSync(file, 'fixture');
 const payload = { defaults: { sample: file }, byCheckId: { one: { sample: file } } };
 // An attaching adapter the runner serves no upload bridge to: it must prove its own tooling.
 const adapter = { name: 'stagehand', capabilities: { auth: 'cdp-attach' } };
-afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); });
+afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-it('checks Hermes runner uploads without another model call', async () => {
-  await expect(preflightUploads(payload, { adapter: { ...adapter, name: 'hermes' } })).resolves.toEqual({ count: 1 });
-  expect(mocks.run).not.toHaveBeenCalled();
-});
-
-it('to be: checks exec runner uploads through the same bridge, without a model call', async () => {
-  await expect(preflightUploads(payload, { adapter: { name: 'exec', capabilities: { auth: 'cdp-attach' } } })).resolves.toEqual({ count: 1 });
+it.each(['hermes', 'exec'])('to be: checks %s runner uploads through the runner bridge, without a model call', async (name) => {
+  vi.stubEnv('QA_AGENT_AUTH', 'cdp-attach');
+  await expect(preflightUploads(payload, { adapter: describeAdapter(name) })).resolves.toEqual({ count: 1 });
   expect(mocks.run).not.toHaveBeenCalled();
 });
 
@@ -29,7 +26,7 @@ it.each([
   { error: 'Upload outcome is unknown' },
 ])('rejects an unverified Hermes bridge response: %j', async (receipt) => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(receipt));
-  await expect(preflightUploads(payload, { adapter: { ...adapter, name: 'hermes' } })).rejects.toThrow(/Upload preflight failed/);
+  await expect(preflightUploads(payload, { adapter: describeAdapter('hermes') })).rejects.toThrow(/Upload preflight failed/);
   expect(mocks.run).not.toHaveBeenCalled();
 });
 

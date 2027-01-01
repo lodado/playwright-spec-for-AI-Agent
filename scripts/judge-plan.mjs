@@ -1,8 +1,7 @@
 /**
  * Judge plan decisions — Core. What the judge stage decides before it touches a
- * browser or an agent: the auth mode, whether the live plan still descends
- * from the raw spec, and the planned-check list the verdict floor is measured
- * against.
+ * browser or an agent: the auth mode, whether the `spec` artifact still matches
+ * the tests, which checks the run covers, and the AI session each one gets.
  *
  * Nothing here reads a file or the environment. The shell
  * (`run-hermes-page-judge.mjs`) passes the file-backed and config-backed
@@ -13,25 +12,31 @@ import { isReadOnlyPlan, resolveJudgeTurnBudget } from "./judge-verdict.mjs";
 import {
   buildBrowseChecklist,
   listAlwaysRunScenarios,
+  selectableScenarioIds,
   selectScenariosForLiveRun,
 } from "./spec-annotation-reader.mjs";
-import { hashSpecDefinition } from "./spec-hash.mjs";
 
 /** @typedef {"cdp-attach" | "self-prelogin" | "credentials-in-prompt"} AuthCapability */
+
+/**
+ * One AI conversation of the run: the checks it covers and what it is told.
+ *
+ * @typedef {{ plannedChecks: any[], query: string, maxTurns: number | null }} JudgeSession
+ */
 
 /**
  * Lookups the shell supplies; each one is the file, config or document-layout
  * access the plan needs.
  *
  * @typedef {object} JudgePlanPorts
- * @property {(paths: any) => any} resolveSpecForJudge the resolved spec and its staleness, or null
+ * @property {(paths: any, page: string) => any} resolveSpecForJudge the `spec` artifact and its staleness, or null
+ * @property {(page: string, definition: any) => { source: string, hash: string, planFor: (checkIds: string[]) => string, unwritten?: string[] }} readSpecDocument
+ *   the reviewed spec document; throws when it does not match the tests. `unwritten` are the checks it has no sentences for
  * @property {(config: any) => any} buildStagingLogin
- * @property {(page: string) => Record<string, string>} loadSpecSourceFiles
  * @property {(spec: any, page: string) => any} buildUploadFixturesPayload
  * @property {(uploadFixtures: any) => unknown} inspectUploadFixtures
  * @property {(fixtures: any) => Record<string, string>} resolveFixturePaths
- * @property {(paths: any, scenarioIds: string[]) => string | null} scopeSavedPlan
- * @property {(args: any) => { document: string, planSource: string }} buildJudgeDocument
+ * @property {(args: any) => string} buildJudgeDocument
  * @property {(args: any) => string} buildQuery
  */
 
@@ -61,20 +66,20 @@ export function decideAuthMode({ auth, credentialsInPrompt, cloud, attachUrl, se
 }
 
 /**
- * The live-plan stamp decision, then the plan. An actual mismatch between the
- * live plan's source hash and the raw spec comes back as `{ mismatch }` for the
- * shell to refuse with exit 2; a stamp that cannot be established proceeds.
- * Writing the plan document is the shell's job.
+ * The stamp decision, then the plan. Spec files that changed after the `spec`
+ * artifact was read come back as `{ mismatch }` for the shell to refuse with
+ * exit 2; a stamp that cannot be established proceeds. Writing the plan document
+ * is the shell's job.
  *
  * @param {any} inputs
  * @param {JudgePlanPorts} ports
  */
 export function prepareJudgePlan(inputs, ports) {
   const { page, paths } = inputs;
-  const resolved = ports.resolveSpecForJudge(paths);
+  const resolved = ports.resolveSpecForJudge(paths, page);
   if (!resolved) {
     throw new UsageError(`Missing qa spec JSON for page "${page}".`, {
-      hint: `Run: npx playwright-spec-for-ai-agent spec --page=${page}`,
+      hint: `Run: npx playwright-spec-for-ai-agent spec-doc --page=${page}`,
     });
   }
   if (resolved.staleness && resolved.staleness.ok === false) {
@@ -89,8 +94,12 @@ export function prepareJudgePlan(inputs, ports) {
 }
 
 /**
- * The plan for a resolved, non-stale spec: prompt, turn budget, and the
- * planned-check list the verdict floor is measured against.
+ * The plan for a resolved, non-stale spec: the planned-check list the verdict
+ * floor is measured against, and one AI session per check.
+ *
+ * Each check gets its own session because one long session drifts: it runs out
+ * of turns, carries one check's screen into the next, and loses every result
+ * when its single answer is unreadable. A session is shown its own block only.
  *
  * @param {any} inputs
  * @param {JudgePlanPorts} ports
@@ -99,7 +108,6 @@ export function buildJudgePlan(
   {
     page,
     targetUrl,
-    paths,
     config,
     adapter,
     preauthenticated,
@@ -110,12 +118,7 @@ export function buildJudgePlan(
   ports
 ) {
   const specDefinition = resolved.definition;
-  // Provenance, not identity: record the hash of the raw `spec` artifact this
-  // plan descends from (what `resolveSpecForJudge` compares against), so
-  // `show`/`report`/`review` can re-derive it. Hashing the resolved plan
-  // instead would make every later staleness check read as a mismatch.
-  const specHash =
-    resolved.staleness.actual ?? hashSpecDefinition(specDefinition);
+  const specDocument = ports.readSpecDocument(page, specDefinition);
 
   const stagingLogin = ports.buildStagingLogin(config);
   if (preauthenticated) {
@@ -127,23 +130,31 @@ export function buildJudgePlan(
   stagingLogin.targetUrl = targetUrl;
 
   // One live account is in one state. Judging the other states' scenarios costs
-  // a prompt that grows with every state the product has, and reports them as
-  // `skip` for "wrong account" — noise measured against a denominator that was
-  // never applicable. With a state settled, the run carries that state plus the
-  // always-run scenarios and nothing else.
+  // a session per check, and reports them as `skip` for "wrong account" — noise
+  // measured against a denominator that was never applicable. With a state
+  // settled, the run carries that state plus the always-run scenarios and
+  // nothing else.
+  const states = selectableScenarioIds(specDefinition);
+  if (accountState && states.length > 0 && !states.includes(accountState)) {
+    // It would leave the always-run tests only, and the page could pass on those.
+    throw new UsageError(`No test of page "${page}" is for the account state "${accountState}".`, {
+      hint: `Use one of: ${states.join(", ")}.`,
+    });
+  }
   const scopedScenarios = accountState
     ? selectScenariosForLiveRun(specDefinition, accountState)
     : null;
   const notApplicable = scopedScenarios
-    ? (specDefinition.scenarios ?? [])
-        .map(scenario => scenario.scenarioId)
-        .filter(id => !scopedScenarios.some(scenario => scenario.scenarioId === id))
+    ? [...new Set(
+        (specDefinition.scenarios ?? [])
+          .filter(scenario => !scopedScenarios.includes(scenario))
+          .map(scenario => scenario.scenarioId)
+      )]
     : [];
   const scopedSpec = scopedScenarios
     ? { ...specDefinition, scenarios: scopedScenarios }
     : specDefinition;
 
-  const specSourceFiles = ports.loadSpecSourceFiles(page);
   const uploadFixtures = ports.buildUploadFixturesPayload(scopedSpec, page);
   ports.inspectUploadFixtures(uploadFixtures);
   const hasScenarios = Array.isArray(scopedSpec?.scenarios);
@@ -163,55 +174,61 @@ export function buildJudgePlan(
       ? { ...uploadFixtures.defaults, ...ports.resolveFixturePaths(fixtures) }
       : {},
     requiredUploadFixtures: liveRunPolicy === "executable-interaction" ? ports.resolveFixturePaths(requiredUploadFixtures) : {},
+    ...(specDocument.unwritten?.includes(checkId) ? { unwritten: true } : {}),
   }));
 
-  const savedPlanMarkdown = ports.scopeSavedPlan(
-    paths,
-    scopedScenarios?.map(scenario => scenario.scenarioId) ?? []
-  );
+  const documentFor = (checks, fixtures) =>
+    ports.buildJudgeDocument({
+      page,
+      plannedChecks: checks,
+      planMarkdown: specDocument.planFor(checks.map(check => check.checkId)),
+      stagingLogin: {
+        loginUrl: stagingLogin.loginUrl,
+        email: stagingLogin.email,
+        targetUrl: stagingLogin.targetUrl,
+      },
+      alwaysRunScenarioIds: alwaysRunScenarioIds.filter(id =>
+        checks.some(check => check.scenarioId === id)
+      ),
+      uploadFixtures: fixtures,
+    });
 
-  const { document: judgeDocument, planSource } = ports.buildJudgeDocument({
-    page,
-    spec: scopedSpec,
-    plannedChecks,
-    specLiveMarkdown: savedPlanMarkdown,
-    planSource: savedPlanMarkdown ? "spec-live.md" : null,
-    stagingLogin: {
-      loginUrl: stagingLogin.loginUrl,
-      email: stagingLogin.email,
-      targetUrl: stagingLogin.targetUrl,
-    },
-    alwaysRunScenarioIds,
-    uploadFixtures,
-    specSourceFiles,
+  /** @returns {JudgeSession} */
+  const sessionFor = checks => ({
+    plannedChecks: checks,
+    query: ports.buildQuery({
+      judgeDocument: documentFor(checks, {
+        defaults: Object.assign({}, ...checks.map(check => check.uploadFixtures)),
+      }),
+      stagingLogin,
+      preauthenticated,
+    }),
+    // An adapter that cannot cap its turns ignores the budget entirely.
+    maxTurns: adapter.capabilities.supportsMaxTurns
+      ? resolveJudgeTurnBudget(checks.length, turnBudgetOverride)
+      : null,
   });
 
   return {
     plan: {
-      query: ports.buildQuery({
-        judgeDocument,
-        stagingLogin,
-        preauthenticated,
-      }),
+      // A page with nothing to check still runs once, so the run reports that.
+      sessions: plannedChecks.length
+        ? plannedChecks.map(check => sessionFor([check]))
+        : [sessionFor([])],
       uploadFixtures,
       secrets: [config.email, config.password].filter(Boolean),
       stagingLogin,
       specPath: resolved.path,
-      specHash,
-      planSource,
+      specHash: resolved.specHash,
+      specDocHash: specDocument.hash,
+      planSource: specDocument.source,
       plannedChecks,
       notApplicable,
       readOnly: isReadOnlyPlan(checklist),
-      // An adapter that cannot cap its turns ignores the budget entirely.
-      maxTurns: adapter.capabilities.supportsMaxTurns
-        ? resolveJudgeTurnBudget(plannedChecks.length, turnBudgetOverride)
-        : null,
     },
     // `review` re-checks this stamp against the judgment's `specHash` before it
     // critiques anything. Stamping the value the judgment will carry is what
-    // makes that check real: the plan's own front matter records `sourceHash`
-    // (a different key, absent entirely when abstract-ai never ran), so the
-    // reviewer found nothing to compare and silently reviewed any revision.
-    planMarkdown: `<!-- specHash: ${specHash} -->\n${judgeDocument}`,
+    // makes that check real.
+    planMarkdown: `<!-- specHash: ${resolved.specHash} -->\n${documentFor(plannedChecks, uploadFixtures)}`,
   };
 }

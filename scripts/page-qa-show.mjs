@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runMain } from "./errors.mjs";
+import { listRunnerFiles } from "./judge-verdict.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
@@ -92,18 +93,8 @@ function collectChecks(judgment) {
 }
 
 function collectRunnerEvidence(judgment) {
-  const runner = judgment?.runnerEvidence;
-  if (!runner || typeof runner !== "object") return [];
-  const files = [];
-  for (const key of ["tracePath", "harPath", "videoPath"]) {
-    if (runner[key]) files.push({ kind: key, path: String(runner[key]) });
-  }
-  for (const key of ["screenshots", "ariaSnapshots"]) {
-    for (const item of Array.isArray(runner[key]) ? runner[key] : []) {
-      files.push({ kind: key, path: String(item) });
-    }
-  }
-  return files.map(file => ({ ...file, exists: existsSync(file.path) }));
+  return listRunnerFiles(judgment?.runnerEvidence)
+    .map(file => ({ ...file, exists: existsSync(file.path) }));
 }
 
 /**

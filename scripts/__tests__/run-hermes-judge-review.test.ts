@@ -14,7 +14,7 @@ vi.mock("../ai-agent-adapter.mjs", () => ({
 import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
 import { REVIEW_CRITERIA } from "../normalize-judge-review.mjs";
 import { readLedger } from "../qa-run-ledger.mjs";
-import { buildJudgeReviewHermesQuery, readRecordedSpecHash, readRunnerAriaSnapshots, run } from "../run-hermes-judge-review.mjs";
+import { buildJudgeReviewHermesQuery, citedFirst, readRecordedSpecHash, readRunnerAriaSnapshots, run } from "../run-hermes-judge-review.mjs";
 import { ledgerIo } from "./test-node-io.mjs";
 
 const SPEC_HASH = `sha256:${"a".repeat(64)}`;
@@ -266,6 +266,26 @@ describe("review stage wiring", () => {
   });
 });
 
+
+describe("citedFirst", () => {
+  const paths = Array.from({ length: 25 }, (_, index) => `/e/${index}.yaml`);
+
+  it("puts the snapshots a verdict rests on before the inline limit, however late they were taken", () => {
+    const ordered = citedFirst({ ariaSnapshots: paths, tracePath: "/e/t.zip" }, [
+      { evidenceRefs: ["/e/24.yaml"] },
+      { evidenceRefs: ["/e/3.yaml", "/e/shot.png"] },
+      { item: "a skip that cites nothing" },
+    ]);
+
+    expect(ordered.ariaSnapshots.slice(0, 3)).toEqual(["/e/3.yaml", "/e/24.yaml", "/e/0.yaml"]);
+    expect([...ordered.ariaSnapshots].sort()).toEqual([...paths].sort());
+    expect(ordered.tracePath).toBe("/e/t.zip");
+  });
+
+  it("leaves a run without runner evidence alone", () => {
+    expect(citedFirst(null, [])).toBeNull();
+  });
+});
 
 describe("readRunnerAriaSnapshots", () => {
   it("bounds redacts and confines runner-owned snapshots", () => {

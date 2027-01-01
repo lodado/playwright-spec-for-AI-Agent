@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeUtil from "node:util";
-import { EXIT_ENVIRONMENT, EXIT_OK, EXIT_USAGE } from "../scripts/errors.mjs";
+import { EXIT_ENVIRONMENT, EXIT_OK, EXIT_USAGE, SIGNAL_EXIT_CODES } from "../scripts/errors.mjs";
 import { printProjectConfigHelp } from "../scripts/hermes-qa-project-config.mjs";
+import { runStageProcess } from "../scripts/stage-process.mjs";
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPTS_DIR = join(PACKAGE_ROOT, "scripts");
@@ -16,6 +16,22 @@ const ENV_FILE_PREFIX = "--env-file=";
  * `--help` to its stage script rather than have this file invent flag docs.
  */
 const COMMANDS = {
+  "spec-doc": {
+    script: "run-qa-spec-doc.mjs",
+    summary: "Write or update the page's spec document (spec + abstract-ai)",
+    flags: [
+      "--page",
+      "--spec-dir",
+      "--output-dir",
+      "--allow-missing-fixtures",
+      "--dry-run",
+      "--force",
+      "--on-conflict",
+      "--config",
+      "--project-root",
+      "--strict-config",
+    ],
+  },
   spec: {
     script: "extract-page-e2e-spec.mjs",
     summary: "Parse @qa-scenario specs → raw + rule-abstracted JSON",
@@ -31,12 +47,14 @@ const COMMANDS = {
   },
   "abstract-ai": {
     script: "run-hermes-spec-abstractor.mjs",
-    summary: "Agent writes Given/When/Then livePlan → qa-spec-live.json/.md",
+    summary: "Agent writes the spec document's new and changed blocks",
     flags: [
       "--page",
+      "--spec-dir",
       "--output-dir",
       "--dry-run",
       "--force",
+      "--on-conflict",
       "--config",
       "--project-root",
       "--strict-config",
@@ -207,7 +225,7 @@ const FLAG_HELP = {
   "--account-notes": ["--account-notes=<text>", "Free-text note forwarded to the agent prompt"],
   "--with-slack": ["--with-slack", "Post to Slack on fail/manual_review"],
   "--with-issues": ["--with-issues", "File/close a GitHub issue per page that needs action"],
-  "--skip-abstract-ai": ["--skip-abstract-ai", "Reuse the existing live plan"],
+  "--skip-abstract-ai": ["--skip-abstract-ai", "Never write a spec document, even when the page has none"],
   "--skip-review": ["--skip-review", "Stop after judge; do not run the review pass"],
   "--non-interactive": ["--non-interactive", "Skip prompts (CI); --yes and -y are aliases"],
   "--channel": ["--channel=<name>", "Log in with real Chrome/Edge instead of bundled Chromium"],
@@ -218,14 +236,18 @@ const FLAG_HELP = {
     "Warn instead of failing when a @qa-fixture file does not exist",
   ],
   "--dry-run": ["--dry-run", "Write the prompt and plan, then stop before calling the agent"],
-  "--force": ["--force", "Regenerate even when the input hash is unchanged"],
+  "--force": ["--force", "Write every block again, not only new and changed ones"],
+  "--on-conflict": [
+    "--on-conflict=<keep|rewrite>",
+    "What to do with a block a person edited whose test then changed (default: stop)",
+  ],
   "--fail-on": ["--fail-on=<mode>", "fail (default) | manual_review | never — which verdict exits non-zero"],
   "--samples": ["--samples=<n>", "Run the review n times (1-9) and take a per-criterion majority"],
   "--notify": ["--notify=<mode>", "failures (default) | always | never"],
   "--pages": ["--pages=<a,b>", "Run these pages instead of one --page"],
   "--all": ["--all", "Run every page in the config's `pages` block"],
   "--review-on": ["--review-on=<mode>", "fail (default) | always | never — when to run the review stage"],
-  "--force-abstract": ["--force-abstract", "Re-run abstract-ai even when the spec is unchanged"],
+  "--force-abstract": ["--force-abstract", "Update the page's spec document before judging"],
   "--force-judge": ["--force-judge", "Judge even when the deploy and spec are unchanged"],
   "--strict-config": ["--strict-config", "Turn config warnings into errors (env: QA_STRICT_CONFIG=1)"],
 };
@@ -237,6 +259,7 @@ const FLAG_HELP = {
  * gate on the default instead, and report a manual_review run as green.
  */
 const VALUE_FLAGS = new Set([
+  "--on-conflict",
   "--repeat",
   "--output",
   "--adapter",
@@ -318,12 +341,10 @@ Config: playwright-spec-for-ai-agent.config.mjs in your project root
   printProjectConfigHelp();
 }
 
-function printCommandHelp(name) {
+async function printCommandHelp(name) {
   const entry = COMMANDS[name];
-  if (!entry.flags) {
-    runScript(entry.script, ["--help"]);
-    return;
-  }
+  // Ends this process with the script's own exit code.
+  if (!entry.flags) await runScript(entry.script, ["--help"]);
   console.log(`Usage: npx playwright-spec-for-ai-agent ${name} [options]
 
   ${entry.summary}
@@ -451,7 +472,7 @@ function loadEnvFile(args) {
   }
 }
 
-function runScript(scriptName, args) {
+async function runScript(scriptName, args) {
   const scriptPath = join(SCRIPTS_DIR, scriptName);
   if (!existsSync(scriptPath)) {
     console.error(`Command implementation is missing: ${scriptPath}`);
@@ -459,12 +480,9 @@ function runScript(scriptName, args) {
     process.exit(EXIT_ENVIRONMENT);
   }
 
-  const result = spawnSync(process.execPath, [scriptPath, ...args], {
-    stdio: "inherit",
-    env: process.env,
-    cwd: process.cwd(),
-  });
+  const result = await runStageProcess([scriptPath, ...args]);
 
+  if (result.stoppedBy) process.exit(SIGNAL_EXIT_CODES[result.stoppedBy]);
   if (result.error) {
     console.error(`Could not start ${scriptName}: ${result.error.message}`);
     process.exit(EXIT_ENVIRONMENT);
@@ -501,7 +519,7 @@ function planInvocation(args) {
   return { kind: "run", command, args: rest };
 }
 
-function main() {
+async function main() {
   const argv = normalizeFlags(process.argv.slice(2));
   loadEnvFile(argv);
   const invocation = planInvocation(argv.filter(arg => !arg.startsWith(ENV_FILE_PREFIX)));
@@ -514,7 +532,7 @@ function main() {
     printHelp();
     process.exit(EXIT_OK);
   }
-  if (invocation.kind === "command-help") printCommandHelp(invocation.command);
+  if (invocation.kind === "command-help") await printCommandHelp(invocation.command);
   if (invocation.kind === "unknown") {
     console.error(`Unknown command: ${invocation.command}\n`);
     if (invocation.suggestion) console.error(`Did you mean "${invocation.suggestion}"?\n`);
@@ -522,7 +540,7 @@ function main() {
     process.exit(EXIT_USAGE);
   }
 
-  runScript(COMMANDS[invocation.command].script, invocation.args);
+  await runScript(COMMANDS[invocation.command].script, invocation.args);
 }
 
-main();
+await main();

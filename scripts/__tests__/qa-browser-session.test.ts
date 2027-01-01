@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertPrivateProfileDir,
+  connectExistingBrowser,
   ensurePrivateProfileDir,
   findFreePort,
   hasSessionProfile,
@@ -40,10 +42,12 @@ type FakePageOptions = {
   aria?: string;
   screenshotError?: Error;
   videoPath?: string;
+  url?: string;
 };
 
-function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath }: FakePageOptions) {
+function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath, url = "https://staging.test/" }: FakePageOptions) {
   return {
+    url: () => url,
     async goto() {},
     async screenshot({ path }: { path: string }) {
       if (screenshotError) throw screenshotError;
@@ -55,17 +59,20 @@ function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath }: Fa
   };
 }
 
-function fakeChromium(page: ReturnType<typeof fakePage>) {
+function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
   const calls: {
     launchOptions?: any;
+    profileDir?: string;
     routeHandler?: (route: any) => Promise<void>;
     tracingStopped: string[];
     closed: number;
+    disconnected: number;
     cookiesAdded: any[][];
     addCookiesError?: Error;
-  } = { tracingStopped: [], closed: 0, cookiesAdded: [] };
+    routeError?: Error;
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [] };
   const context = {
-    pages: () => [page],
+    pages: () => pages,
     tracing: {
       async start() {},
       async stop({ path }: { path: string }) {
@@ -74,6 +81,7 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
       },
     },
     async route(_pattern: string, handler: (route: any) => Promise<void>) {
+      if (calls.routeError) throw calls.routeError;
       calls.routeHandler = handler;
     },
     async close() {
@@ -89,9 +97,13 @@ function fakeChromium(page: ReturnType<typeof fakePage>) {
     },
   };
   const chromium = {
-    async launchPersistentContext(_dir: string, options: any) {
+    async launchPersistentContext(dir: string, options: any) {
+      calls.profileDir = dir;
       calls.launchOptions = options;
       return context;
+    },
+    async connectOverCDP() {
+      return { contexts: () => [context], async close() { calls.disconnected += 1; } };
     },
   };
   return { calls, chromium: async () => chromium };
@@ -220,8 +232,8 @@ describe("operator login marker", () => {
 
 describe("runner-owned evidence", () => {
   async function launch(root: string, options: any = {}) {
-    const page = fakePage(options.page ?? {});
-    const { calls, chromium } = fakeChromium(page);
+    const pages: FakePageOptions[] = options.pages ?? [options.page ?? {}];
+    const { calls, chromium } = fakeChromium(...pages.map(fakePage));
     const session = await launchAuthenticatedBrowser({
       root,
       chromiumFactory: chromium,
@@ -253,6 +265,165 @@ describe("runner-owned evidence", () => {
       sessionCookies: [{ name: "session", value: "secret", expires: -1 }],
     })).rejects.toThrow("cookie injection failed");
     expect(calls.closed).toBe(1);
+  });
+
+  it("closes the browser when its request guards cannot be installed", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { calls, chromium } = fakeChromium(fakePage({}));
+    calls.routeError = new Error("no guards");
+
+    await expect(launchAuthenticatedBrowser({ root, chromiumFactory: chromium, blockMutations: true }))
+      .rejects.toThrow("no guards");
+    expect(calls.closed).toBe(1);
+  });
+
+  it("guards the operator's own browser too, and only disconnects from it", async () => {
+    const { calls, chromium } = fakeChromium(fakePage({}));
+
+    const session = await connectExistingBrowser({
+      cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"], blockMutations: true,
+    });
+    const write = fakeRoute("https://staging.test/api/save", "POST", { navigation: false });
+    await calls.routeHandler!(write);
+
+    expect(write.outcome).toEqual(["abort:blockedbyclient"]);
+    expect((await session.close()).violations).toContainEqual({ kind: "blocked-mutation", detail: "POST /api/save" });
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
+  });
+
+  it("captures the site under test only, not a tab an agent opened with text of its own", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { session } = await launch(root, {
+      pages: [{ url: "data:text/html,score 98", aria: "- text: score 98" }, { url: "https://staging.test/score", aria: "- text: score —" }],
+      session: { evidenceDir: join(root, "evidence"), allowedOrigins: ["https://staging.test"] },
+    });
+
+    const { ariaSnapshots, screenshots } = await session.close();
+
+    expect(screenshots).toHaveLength(1);
+    expect(ariaSnapshots.map((path: string) => readFileSync(path, "utf8"))).toEqual(["- text: score —"]);
+  });
+
+  it("refuses the operator's browser while a tab shows another site, and names the site only", async () => {
+    const { calls, chromium } = fakeChromium(
+      fakePage({}), fakePage({ url: "chrome://newtab/" }), fakePage({ url: "https://mail.example.net/inbox?user=me" }),
+    );
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3, message: expect.stringMatching(/other sites: https:\/\/mail\.example\.net\.$/) });
+
+    expect(calls.routeHandler).toBeUndefined();
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
+  });
+
+  it("tells the site's tabs apart without live guards too, which a CLI that freezes the runner cannot have", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { calls, session } = await launch(root, {
+      pages: [{ url: "data:text/html,score 98", aria: "- text: score 98" }, { url: "https://staging.test/score", aria: "- text: score —" }],
+      session: { evidenceDir: join(root, "evidence"), siteOrigins: ["https://staging.test"] },
+    });
+    const { ariaSnapshots } = await session.close();
+    const attached = fakeChromium(fakePage({}), fakePage({ url: "https://mail.example.net/inbox" }));
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: attached.chromium, siteOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3 });
+
+    expect(ariaSnapshots.map((path: string) => readFileSync(path, "utf8"))).toEqual(["- text: score —"]);
+    expect([calls.routeHandler, attached.calls.routeHandler]).toEqual([undefined, undefined]);
+  });
+
+  it("refuses the operator's browser while a tab shows a local file, and never names the file", async () => {
+    const { chromium } = fakeChromium(
+      fakePage({}), fakePage({ url: "about:blank" }), fakePage({ url: "file:///Users/me/salaries.html" }), fakePage({ url: "data:text/html,hello" }),
+    );
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, allowedOrigins: ["https://staging.test"] }))
+      .rejects.toMatchObject({ exitCode: 3, message: expect.stringMatching(/other sites: a file: page, a data: page\.$/) });
+  });
+
+  it("names the operator's browser by its host only, because its address can hold a key", async () => {
+    const cdpUrl = "wss://me:pass-1@browsers.example.net/devtools/key-2?token=key-3";
+    const { chromium } = fakeChromium(fakePage({}), fakePage({ url: "https://mail.example.net/" }));
+    const unreachable = async () => ({
+      async connectOverCDP() {
+        throw new Error(`connect ECONNREFUSED\nCall log:\n  - <ws connecting> ${cdpUrl}`);
+      },
+    });
+    const messageOf = (chromiumFactory: () => Promise<unknown>) =>
+      connectExistingBrowser({ cdpUrl, chromiumFactory, allowedOrigins: ["https://staging.test"] }).catch((error: Error) => error.message);
+
+    expect(await messageOf(chromium)).toBe("The browser at wss://browsers.example.net has tabs open on other sites: https://mail.example.net.");
+    expect(await messageOf(unreachable)).toBe(
+      "Could not attach to a browser at wss://browsers.example.net: connect ECONNREFUSED\nCall log:\n  - <ws connecting> wss://browsers.example.net",
+    );
+  });
+
+  it("disconnects from the operator's browser when its request guards cannot be installed", async () => {
+    const { calls, chromium } = fakeChromium(fakePage({}));
+    calls.routeError = new Error("no guards");
+
+    await expect(connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, blockMutations: true }))
+      .rejects.toThrow("no guards");
+    expect(calls).toMatchObject({ closed: 0, disconnected: 1 });
+  });
+
+  it("opens a temporary profile without any login, owner-only, and removes it on close", async () => {
+    const root = makeRoot();
+    const { session, calls } = await launch(root, { session: { temporaryProfile: true } });
+
+    expect(calls.profileDir!.startsWith(root)).toBe(false);
+    expect(statSync(calls.profileDir!).mode & 0o077).toBe(0);
+    await session.close();
+    expect(existsSync(calls.profileDir!)).toBe(false);
+    expect(hasSessionProfile(root)).toBe(false);
+  });
+
+  it("removes the temporary profile when the browser does not start", async () => {
+    let profileDir = "";
+    const chromium = async () => ({
+      async launchPersistentContext(dir: string) {
+        profileDir = dir;
+        throw new Error("no browser");
+      },
+    });
+
+    await expect(launchAuthenticatedBrowser({ root: makeRoot(), chromiumFactory: chromium, temporaryProfile: true }))
+      .rejects.toThrow("no browser");
+    expect(profileDir).not.toBe("");
+    expect(existsSync(profileDir)).toBe(false);
+  });
+
+  describe("the raw trace, which holds signed-in pages until it is saved", () => {
+    async function launchWithTrace() {
+      const root = makeRoot();
+      ensurePrivateProfileDir(root);
+      const evidenceDir = join(root, "evidence");
+      const { session, calls } = await launch(root, { session: { evidenceDir } });
+      return { session, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
+    }
+
+    it("is kept owner-only, apart from the evidence, and removed on close", async () => {
+      const { session, evidenceDir, tracesDir } = await launchWithTrace();
+
+      expect(tracesDir.startsWith(evidenceDir)).toBe(false);
+      expect(statSync(tracesDir).mode & 0o077).toBe(0);
+      await session.close();
+      expect(existsSync(tracesDir)).toBe(false);
+    });
+
+    it("is removed with the process when that ends before the session", async () => {
+      const before = new Set(process.listeners("exit"));
+      const { tracesDir } = await launchWithTrace();
+      expect(existsSync(tracesDir)).toBe(true);
+
+      for (const hook of process.listeners("exit").filter(hook => !before.has(hook))) hook(130);
+
+      expect(existsSync(tracesDir)).toBe(false);
+      expect(process.listeners("exit").filter(hook => !before.has(hook))).toEqual([]);
+    });
   });
 
   it("returns the full evidence summary from close()", async () => {
@@ -321,7 +492,8 @@ describe("runner-owned evidence", () => {
 
     const allowed = fakeRoute("https://staging.acmecorp.com/dashboard");
     await calls.routeHandler!(allowed);
-    const offOrigin = fakeRoute("https://evil.example.net/steal");
+    // A sign-in redirect carries its code in the query, and the record is read by many.
+    const offOrigin = fakeRoute("https://user:pw@evil.example.net/steal?code=one-time#state");
     await calls.routeHandler!(offOrigin);
     const subresource = fakeRoute("https://cdn.example.net/app.js", "GET", {
       navigation: false,

@@ -181,6 +181,26 @@ describe("buildHandoffReport", () => {
     );
   });
 
+  it("quotes the contract from the plan the judge was given, not from a document edited since", () => {
+    writeFileSync(
+      join(qaDir, "demo-qa-judge-plan.md"),
+      [
+        "<!-- specHash: sha256:abc -->",
+        "<<<QA-PLAN-DATA:BEGIN>>>",
+        "### ACTIVE — shows an account health score",
+        "Policy: readonly",
+        "",
+        "Then: the score the judge was asked about",
+        "",
+        "<<<QA-PLAN-DATA:END>>>",
+      ].join("\n"),
+    );
+
+    const [check] = buildHandoffReport("demo").checks;
+
+    expect(check.contract).toEqual(["Policy: readonly", "Then: the score the judge was asked about"]);
+  });
+
   it("resolves a check the judge named as `<scenario> — <title>`", () => {
     // Real judgments name checks by the whole live-plan heading; the demo
     // fixtures name them by bare title. Both must find the same contract.

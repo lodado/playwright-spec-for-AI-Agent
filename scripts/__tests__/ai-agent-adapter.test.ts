@@ -12,6 +12,7 @@ import {
 } from "../ai-agent-adapter.mjs";
 import { buildAsideAgentArgs } from "../aside-runner.mjs";
 import { preloginAside } from "../aside-prelogin.mjs";
+import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
 import { UsageError } from "../errors.mjs";
 
 describe("resolveAdapterName", () => {
@@ -75,6 +76,7 @@ describe("describeAdapter", () => {
       supportsToolsetDisable: false,
       supportsVideo: false,
       blocksEventLoop: true,
+      browserTools: false,
     });
     expect(described.prelogin).toBe(preloginAside);
   });
@@ -94,7 +96,17 @@ describe("describeAdapter", () => {
       supportsToolsetDisable: false,
       supportsVideo: false,
       blocksEventLoop: true,
+      browserTools: false,
     });
+  });
+
+  it("serves the runner's checkpoint tools to the CLIs attached to the runner's browser only", () => {
+    const served = () =>
+      ["hermes", "exec", "aside", "fixture", "stagehand"].filter(name => servesQaBrowserTools(describeAdapter(name)));
+
+    expect(served()).toEqual(["hermes"]);
+    vi.stubEnv("QA_AGENT_AUTH", "cdp-attach");
+    expect(served()).toEqual(["hermes", "exec"]);
   });
 
   it("describes the adapter named by QA_AI_ADAPTER by default", () => {

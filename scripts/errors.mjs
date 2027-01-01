@@ -57,6 +57,18 @@ export function isQaError(error) {
   return error instanceof QaError;
 }
 
+/** 128 + signal number, as a shell reports a process that a signal ended. */
+export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+
+export function interruptedBy(signal, who) {
+  return new EnvironmentError(`${who} interrupted by ${signal}.`, { exitCode: SIGNAL_EXIT_CODES[signal] });
+}
+
+/** Somebody stopped the run. That is never worth another attempt. */
+export function isInterrupted(error) {
+  return isQaError(error) && Object.values(SIGNAL_EXIT_CODES).includes(error.exitCode);
+}
+
 /**
  * Expected failures print a message plus the next step. Unexpected ones keep
  * their stack, because a stack is the right output for a bug.

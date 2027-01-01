@@ -94,7 +94,7 @@ describe("Browserbase isolated agent boundary", () => {
     expect([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]).toEqual(signals);
   });
 
-  it.each(["SIGINT", "SIGTERM"] as const)("rejects %s promptly so the caller can release its cloud session", async signal => {
+  it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const)("rejects %s promptly so the caller can release its cloud session", async (signal, exitCode) => {
     const ready = join(root, "ready");
     await adapter(`import { writeFileSync } from 'node:fs'; export function run() {
       writeFileSync(${JSON.stringify(ready)}, 'ready');
@@ -103,10 +103,10 @@ describe("Browserbase isolated agent boundary", () => {
     const signals = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
     const pending = runBrowserbaseAgent(session, "inspect", null);
     await expect.poll(() => existsSync(ready), { timeout: 4000 }).toBe(true);
-    process.emit(signal);
+    process.emit(signal, signal);
     const error = await pending.catch(error => error);
     expect(error).toBeInstanceOf(EnvironmentError);
-    expect(error.exitCode).toBe(signal === "SIGINT" ? 130 : 143);
+    expect(error.exitCode).toBe(exitCode);
     expect([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]).toEqual(signals);
   });
 

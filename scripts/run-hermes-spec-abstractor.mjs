@@ -1,37 +1,54 @@
 #!/usr/bin/env node
 /**
- * Hermes AI pass — writes Given/When/Then livePlan for the judge.
+ * Writes the page's spec document: one Given/When/Then/Never block per test.
+ *
+ * Only tests with no block, or whose test changed since, go to the agent. A
+ * block a person edited is never overwritten without `--on-conflict`.
  *
  * Usage:
  *   npx playwright-spec-for-ai-agent abstract-ai --page=dashboard
  *   npx playwright-spec-for-ai-agent abstract-ai --page=dashboard --dry-run
  *   npx playwright-spec-for-ai-agent abstract-ai --page=dashboard --force
+ *   npx playwright-spec-for-ai-agent abstract-ai --page=dashboard --on-conflict=keep
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readArtifact, withSchema } from "./artifact-schema.mjs";
-import { runMain, UsageError } from "./errors.mjs";
+import { AgentOutputError, runMain, UsageError } from "./errors.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 import { SPEC_READER_VERSION } from "./spec-annotation-reader.mjs";
 import { buildGwtPromptSpec } from "./abstract-ai-payload.mjs";
 import { prepareAdapter, runAgentAsync } from "./ai-agent-adapter.mjs";
 import { normalizeAbstractAiResult } from "./normalize-abstracted-spec.mjs";
+import { loadSpecSourceFiles } from "./qa-spec-artifacts.mjs";
+import {
+  applySpecDocUpdate,
+  assertSpecDocReadable,
+  compareSpecDoc,
+  currentDocTests,
+  narrowSpecTo,
+  ON_CONFLICT_VALUES,
+  planSpecDocUpdate,
+  renderRunCopy,
+} from "./qa-spec-doc.mjs";
 import { renderLiveSpecMarkdown } from "./qa-spec-live-artifact.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
   parsePageArg,
+  resolveSpecDir,
+  resolveSpecDocPath,
 } from "./page-qa-paths.mjs";
 
 const HERMES_MAX_TURNS_ABSTRACT = 2;
 
 /**
- * Bump whenever {@link buildAbstractHermesQuery} changes what it asks for. It is
- * stamped next to the input hash so a prompt change re-runs the agent even
- * though the specs are untouched.
+ * Bump whenever {@link buildAbstractHermesQuery} changes what it asks for. The
+ * audit records it. A new revision does not rewrite blocks already in the
+ * document: a person has reviewed those.
  */
-export const ABSTRACT_PROMPT_REV = "4.2.0";
+export const ABSTRACT_PROMPT_REV = "5.0.0";
 
 function hasFlag(argv, flag) {
   return argv.includes(flag);
@@ -44,17 +61,18 @@ export function buildAbstractHermesQuery(payload) {
     "",
     "## Task",
     "Write livePlan as explicit Given/When/Then/Never markdown — one block per test in specDefinition.",
-    "Each test includes only `qaLivePolicy` from Playwright `@qa-live-policy`; use that value in When/Then behavior.",
+    "Each test carries `qaLivePolicy` from Playwright `@qa-live-policy`; use that value in When/Then behavior.",
     "Do not explain what policies mean. Just apply them.",
     "",
-    "## Write from the title, not from implementation",
-    "You are given each test's title and its live policy — not its code. The title",
-    "is a claim about user-visible behaviour: state the outcome a user could see on",
-    "a working page, in the terms the title uses. Do not invent selectors, test ids,",
-    "element counts, or exact copy — you have not seen them, and a plan that guesses",
-    "at implementation detail fails a correct page.",
-    "Stay at the level the title supports: if a title names one observable outcome,",
-    "the block asserts that one outcome.",
+    "## The title is the claim, the code is reference",
+    "You are given each test's title, live policy and Playwright body as `source`.",
+    "- The title decides WHAT must be true. If the title claims more than the code checks, keep the title's claim.",
+    "- Use the code only to resolve what the title leaves unclear: which control, which screen, which visible result.",
+    "- Write what a user sees. Never mention test ids, selectors, element indexes or code.",
+    "- Values that come from a mock (`page.route`, fixtures) do not exist on live: state the kind of value, not the literal.",
+    "- The live policy outranks the code: never plan a step the policy forbids, even when the code performs it.",
+    "- When the code waits longer than a default timeout for a result, say in Then how long the result may take.",
+    "- Write the four sentences in the language of the test's title.",
     "A test whose scenario is `liveSkip`, or whose policy is blocked, is not run; state `skip`.",
     "",
     "Scenario/Test options you must apply:",
@@ -111,72 +129,31 @@ function readExistingAudit(paths) {
   }
 }
 
-/** Reuse is only safe when both halves of the plan's provenance still match. */
-function reusableLiveSpec(paths, inputHash) {
-  if (!existsSync(paths.specLiveJson) || !existsSync(paths.specLiveMd)) {
-    return null;
-  }
-  const existing = readArtifact(paths.specLiveJson, { kind: "qa-spec" });
-  if (existing.sourceHash !== inputHash) return null;
-  if (existing.promptRev !== ABSTRACT_PROMPT_REV) return null;
-  return existing;
+function parseOnConflict(argv) {
+  const arg = argv.find(item => item.startsWith("--on-conflict="));
+  if (!arg) return null;
+  const value = arg.slice("--on-conflict=".length).trim();
+  if (ON_CONFLICT_VALUES.includes(value)) return value;
+  throw new UsageError(`Unknown --on-conflict value: ${JSON.stringify(value)}.`, {
+    hint: `Use one of: ${ON_CONFLICT_VALUES.join(", ")}.`,
+  });
 }
 
-export async function run(argv) {
-  await ensureProjectConfig(argv);
-  const page = parsePageArg(argv);
-  const dryRun = hasFlag(argv, "--dry-run");
-  const force = hasFlag(argv, "--force");
-  const paths = artifactPaths(page);
-
-  mkdirSync(paths.outputDir, { recursive: true });
-
-  const inputPath = paths.specJson;
-
-  if (!existsSync(inputPath)) {
-    throw new UsageError(`Missing QA spec: ${inputPath}`, {
-      hint: `Run \`npx playwright-spec-for-ai-agent spec --page=${page}\` first.`,
-    });
-  }
-
-  const inputSpec = readArtifact(inputPath, { kind: "qa-spec" });
-  const inputHash = hashSpecDefinition(inputSpec);
-
-  if (!dryRun && !force) {
-    const reused = reusableLiveSpec(paths, inputHash);
-    if (reused) {
-      writeAudit(paths, {
-        ...readExistingAudit(paths),
-        reused: true,
-        reusedAt: new Date().toISOString(),
-        promptRev: ABSTRACT_PROMPT_REV,
-        sourceHash: inputHash,
-      });
-      console.log(
-        `Live spec reused (input unchanged): ${paths.specLiveJson} — no agent call. Use --force to regenerate.`
-      );
-      return;
+function assertNoConflicts(conflicts, docPath) {
+  if (conflicts.length === 0) return;
+  throw new UsageError(
+    `${docPath} has ${conflicts.length} edited block(s) that this run would replace:\n${conflicts
+      .map(({ title, reason }) => `  - "${title}": ${reason}`)
+      .join("\n")}`,
+    {
+      hint: "Nothing was written. Pass --on-conflict=keep to keep the edited sentences as reviewed, or --on-conflict=rewrite to have them written again.",
     }
-  }
+  );
+}
 
-  const payload = {
-    task: "abstract-qa-spec-gwt",
-    page,
-    rulesVersion: SPEC_READER_VERSION,
-    specDefinition: buildGwtPromptSpec(inputSpec),
-  };
-
-  const query = buildAbstractHermesQuery(payload);
-
-  if (dryRun) {
-    writeFileSync(paths.hermesAbstractQuery, query);
-    console.log(`Dry run — query written: ${paths.hermesAbstractQuery}`);
-    console.log(`Query size: ~${Math.round(query.length / 4)} tokens (est.)`);
-    return;
-  }
-
+/** One agent call for the blocks that need writing, tied back to their tests. */
+async function writeBlocks({ query, inputSpec, paths }) {
   const adapter = await prepareAdapter();
-
   const raw = await runAgentAsync(query, HERMES_MAX_TURNS_ABSTRACT, {
     paths: {
       hermesAbstractQuery: paths.hermesAbstractQuery,
@@ -185,45 +162,123 @@ export async function run(argv) {
     requiredKeys: ["livePlan"],
     mode: "text-only",
   });
-
   const normalized = normalizeAbstractAiResult(inputSpec, raw);
-
-  writeAudit(paths, {
-    ...normalized.audit,
-    reused: false,
-    promptRev: ABSTRACT_PROMPT_REV,
-    sourceHash: inputHash,
-    adapter: adapter.name,
+  if (!normalized.livePlan) {
+    throw new AgentOutputError("The abstraction agent returned an empty livePlan.", {
+      hint: "The spec document was not changed. Run the command again.",
+    });
+  }
+  return {
+    normalized,
+    adapterName: adapter.name,
     agentMeta: raw?.agentMeta ?? null,
+    written: new Map(normalized.blocks.map(block => [block.identity, block])),
+  };
+}
+
+export async function run(argv) {
+  await ensureProjectConfig(argv);
+  const page = parsePageArg(argv);
+  const dryRun = hasFlag(argv, "--dry-run");
+  const force = hasFlag(argv, "--force");
+  const onConflict = parseOnConflict(argv);
+  const paths = artifactPaths(page);
+  const docPath = resolveSpecDocPath(page);
+
+  mkdirSync(paths.outputDir, { recursive: true });
+
+  if (!existsSync(paths.specJson)) {
+    throw new UsageError(`Missing QA spec: ${paths.specJson}`, {
+      hint: `Run \`npx playwright-spec-for-ai-agent spec --page=${page}\` first.`,
+    });
+  }
+
+  const inputSpec = readArtifact(paths.specJson, { kind: "qa-spec" });
+  const inputHash = hashSpecDefinition(inputSpec);
+  const specDir = resolveSpecDir(page);
+  if (!existsSync(specDir)) {
+    throw new UsageError(`Missing spec directory: ${specDir}`, {
+      hint: "Set paths.specDir in the config, or pass --spec-dir=<path>.",
+    });
+  }
+  const sources = loadSpecSourceFiles(specDir);
+  const tests = currentDocTests(inputSpec, sources);
+  const existing = existsSync(docPath) ? readFileSync(docPath, "utf8") : null;
+  const comparison = compareSpecDoc(existing, tests);
+  assertSpecDocReadable(comparison, { path: docPath });
+  const update = planSpecDocUpdate(comparison, { onConflict, force });
+  assertNoConflicts(update.conflicts, docPath);
+
+  const pendingSpec = narrowSpecTo(inputSpec, update.write.map(test => test.checkId));
+  const query = buildAbstractHermesQuery({
+    task: "abstract-qa-spec-gwt",
+    page,
+    rulesVersion: SPEC_READER_VERSION,
+    specDefinition: buildGwtPromptSpec(pendingSpec, sources),
   });
 
+  if (dryRun) {
+    writeFileSync(paths.hermesAbstractQuery, query);
+    console.log(`Dry run — query written: ${paths.hermesAbstractQuery}`);
+    console.log(`Blocks to write: ${update.write.length} of ${tests.length}`);
+    console.log(`Query size: ~${Math.round(query.length / 4)} tokens (est.)`);
+    return;
+  }
+
+  const result = update.write.length
+    ? await writeBlocks({ query, inputSpec: pendingSpec, paths })
+    : null;
+  const document = applySpecDocUpdate(existing, {
+    page,
+    tests,
+    update,
+    written: result?.written ?? new Map(),
+  });
+  if (document !== existing) writeFileSync(docPath, document);
+
+  const now = new Date().toISOString();
   const spec = withSchema(
     {
-      ...normalized.spec,
+      ...(result?.normalized.spec ?? inputSpec),
+      ...(result ? { scenarios: inputSpec.scenarios } : {}),
       sourceHash: inputHash,
       promptRev: ABSTRACT_PROMPT_REV,
     },
     "qa-spec"
   );
-
   writeFileSync(paths.specLiveJson, `${JSON.stringify(spec, null, 2)}\n`);
   writeFileSync(
     paths.specLiveMd,
-    renderLiveSpecMarkdown({ spec, page, audit: null, gwtBody: normalized.livePlan })
+    renderLiveSpecMarkdown({ spec, page, gwtBody: renderRunCopy(document) })
   );
+  writeAudit(paths, {
+    ...(result ? result.normalized.audit : readExistingAudit(paths)),
+    generatedAt: now,
+    reused: !result,
+    promptRev: ABSTRACT_PROMPT_REV,
+    sourceHash: inputHash,
+    ...(result ? { adapter: result.adapterName, agentMeta: result.agentMeta } : {}),
+    document: docPath,
+    written: update.write.map(test => test.title),
+    kept: update.keep.map(test => test.title),
+    removed: update.remove.map(block => block.title),
+  });
 
-  console.log(`Live spec: ${paths.specLiveJson}`);
-  console.log(`Live plan (GWT): ${paths.specLiveMd}`);
-  const { coverage, repairs } = normalized.audit;
+  console.log(`Spec document: ${docPath}`);
   console.log(
-    `Coverage: ${coverage.addressed}/${coverage.planned} planned tests addressed`
+    `Blocks: ${update.write.length} written, ${update.keep.length} kept as edited, ${update.remove.length} removed, ${tests.length} total`
   );
+  for (const block of update.remove) console.log(`  - removed: ${block.title}`);
+  if (!result) {
+    console.log("Every block to keep is up to date — no agent call. Use --force to write them again.");
+    return;
+  }
+  const { coverage, repairs } = result.normalized.audit;
+  console.log(`Coverage: ${coverage.addressed}/${coverage.planned} requested blocks came back`);
   for (const repair of repairs) {
-    console.warn(`  ! repaired: ${repair.title} — ${repair.detail}`);
+    console.warn(`  ! not written: ${repair.title} — a placeholder stands in; the next run asks again`);
   }
-  if (!normalized.livePlan) {
-    console.warn("No livePlan in response — qa-spec-live.md uses rule-based GWT");
-  }
+  console.log("Review the document and commit it: `judge` judges against it.");
 }
 
 const isDirectRun =

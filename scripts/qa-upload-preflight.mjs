@@ -58,7 +58,7 @@ export async function preflightUploads(payload, { adapter, session = null, creat
       })) });
     }
     if (browserTools) {
-      // Hermes and exec attachment is runner-owned; probe it without a model session.
+      // The runner attaches files for such an adapter; probe that without a model session.
       for (let i = 0; i < fixtures.length; i += 1) {
         const checkId = `fixture_${i + 1}`;
         const response = await fetch(browserTools.url, {

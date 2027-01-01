@@ -203,9 +203,9 @@ staging.
   file: all of its tests become `blocked-live-skip`.
 - If one comment block above a test contains two `@qa-live-policy` lines, the
   line furthest from the test wins. Write one.
-- The spec hash that gates `abstract-ai` and `judge` covers **every** `.spec.ts`
-  in the directory, not only the annotated ones — adding an annotation is itself
-  a change.
+- The spec hash covers **every** `.spec.ts` in the directory, not only the
+  annotated ones — adding an annotation is itself a change. The spec document is
+  checked test by test instead: only the block of a changed test becomes outdated.
 
 ## Related
 

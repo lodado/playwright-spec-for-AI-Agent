@@ -35,7 +35,8 @@ jobs:
     # in package.json has no tag yet. On a tag push: runs directly.
     needs: release-please
     if: always() && !cancelled() && needs.release-please.result != 'failure'
-    runs-on: ubuntu-latest
+    # `ubuntu-latest` is 26.04, where this Playwright cannot install Chromium.
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write

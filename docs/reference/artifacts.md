@@ -15,14 +15,14 @@ characters.
 | File                                         | Written by                         | Read by                                                         |
 | -------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------- |
 | `{slug}-qa-spec.json`                        | `spec`                             | `abstract-ai`, `judge`, `nightly`, `show`, `handoff`              |
-| `{slug}-qa-spec-live.json`                   | `abstract-ai`                      | `judge`, `nightly` (reuse check)                                  |
-| `{slug}-qa-spec-live.md`                     | `abstract-ai`                      | `judge` (the plan), `review` (fallback), `handoff` (the contract) |
+| `{slug}-qa-spec-live.json`                   | `abstract-ai`                      | tools of your own; no command reads it                            |
+| `{slug}-qa-spec-live.md`                     | `abstract-ai`                      | `review` and `handoff`, only when the judge plan is missing. A copy of the [spec document](#the-spec-document), which is what `judge` reads |
 | `{slug}-qa-abstract-audit.json`              | `abstract-ai`                      | `abstract-ai` (reuse bookkeeping)                                 |
 | `{slug}-hermes-abstract-query.txt`           | `abstract-ai`                      | humans; `--dry-run` writes only this                              |
 | `{slug}-hermes-abstract-raw-output.txt`      | `abstract-ai`                      | humans, when the output is unusable                               |
 | `{slug}-qa-judge-plan.md`                    | `judge`                            | `review` (the pinned plan)                                        |
-| `{slug}-hermes-query.txt`                    | `judge`                            | humans (secrets redacted)                                         |
-| `{slug}-hermes-raw-output.txt`               | `judge`                            | humans (secrets redacted)                                         |
+| `{slug}-hermes-query-checkN.txt`             | `judge`                            | humans: the prompt of the N-th AI session, secrets redacted. Without `-checkN` when the page has one test |
+| `{slug}-hermes-raw-output-checkN.txt`        | `judge`                            | humans: what that session answered, secrets redacted               |
 | `{slug}-hermes-judgment.json`                | `judge`                            | `review`, `slack`, `report`, `show`, `ack`, `doctor`, `nightly`, `handoff`, `issues` |
 | `{slug}-hermes-judgment.md`                  | `judge`                            | humans                                                            |
 | `{slug}-qa-evidence-manifest.json`           | `judge`                            | humans, `handoff` (per-check fallback)                            |
@@ -44,6 +44,35 @@ and `artifactKind`. A file whose `schemaVersion` is higher is refused with
 `Artifact <path> was written by a newer version (schemaVersion N > 1).` rather
 than parsed on a guess.
 
+## The spec document
+
+`{page}.qa-spec.md` is the one file outside that directory. It lies next to the
+page's Playwright tests, belongs in Git, and is what `judge` judges against.
+`spec-doc` (or `abstract-ai`) writes it; you correct it. One test is one block:
+
+```markdown
+### ACTIVE — shows an account health score
+
+<!-- qa-spec {"checkId":"chk_…","test":"sha256:…","text":"sha256:…"} -->
+Policy: readonly · Source: demo.spec.ts
+
+Given: The demo dashboard for an account on the Growth plan is loaded.
+When: Look at the account health score area without changing anything.
+Then: An account health score is visible, whatever its current value. mutations: 0
+Never: The health score area is missing, stays empty or loading, or shows an error.
+```
+
+- Keep the comment line. It ties the block to its test (`checkId`, `test`) and
+  tells whether a person changed the sentences (`text`).
+- `Policy` repeats the test's `@qa-live-policy`. Change it in the test.
+- The judge reads the blocks only. Notes you write between them are kept, and
+  not judged.
+- `judge` refuses a document that does not match the tests (exit 2). A block
+  that still holds the placeholder text ends as `manual_review`.
+
+What an update does with a block you edited is in the
+[CLI reference](./cli.md#spec-doc).
+
 ## The judgment
 
 `{slug}-hermes-judgment.json` is the artifact everything downstream reads.
@@ -57,14 +86,17 @@ than parsed on a guess.
 | `judgedAt`          | ISO 8601 string             | When the verdict was written.                                               |
 | `targetUrl`         | string                      | The absolute URL that was judged.                                           |
 | `targetPath`        | string                      | Display path for that URL.                                                  |
-| `planSource`        | string                      | `spec-live.md` when the saved live plan was used, `generated-from-json` when the judge rebuilt one. |
+| `planSource`        | string                      | File name of the spec document the page was judged against.                 |
 | `specHash`          | `sha256:…`                  | Hash of the raw `spec` artifact this plan descends from.                    |
+| `specDocHash`       | `sha256:…`                  | Hash of that spec document.                                                 |
+| `accountState`      | object｜null                | The state that was detected or given with `--state`, and what the page expected. |
+| `notApplicable`     | string[]                    | Account states this run did not judge.                                      |
 | `status`            | `pass｜fail｜manual_review`  | The verdict, after the floor rules.                                         |
 | `cause`             | see below                   | Failure taxonomy for the run.                                               |
 | `summary`           | string                      | The agent's summary, plus `Verdict floor applied — …` when a rule fired.    |
 | `recommendedAction` | string                      | What the agent suggests a human do. `""` when the agent said nothing.       |
 | `source`            | string                      | Adapter name; `hermes-agent` for `hermes`.                                  |
-| `agentMeta`         | object                      | `{ adapter, model, durationMs }`. Omitted when the adapter reported none.   |
+| `agentMeta`         | object                      | `{ adapter, model, durationMs }`, plus `sessions` when more than one AI session ran; `durationMs` is then their sum. Omitted when the adapter reported none. |
 | `checks`            | array                       | Per-check results — see below.                                              |
 | `coverage`          | object                      | `{ planned, addressed, missing[] }`.                                        |
 | `evidence`          | string[]                    | The agent's free-text evidence notes.                                       |
@@ -88,6 +120,7 @@ you through the `Verdict floor applied — …` note appended to `summary`.
 | `cause`        | see the taxonomy above            | `pass` → `NONE`; a non-pass with no valid cause → `HARNESS_DEFECT`.                 |
 | `evidenceRefs` | string[]                          | Artifact filenames or paths backing the check. `[]` when there are none.            |
 | `demotedFrom`  | string, optional                  | Present only when a floor rule lowered the result, e.g. `"pass"`.                    |
+| `skipReason`   | `not-applicable｜blocked`          | Only on a `skip`. `not-applicable`: the test is for another account, or its precondition is not on the page; it counts only with evidence. `blocked`: the check could not be done, and the run ends as `manual_review`. |
 
 ### `coverage`
 
@@ -123,8 +156,15 @@ ladder is in
 | `ariaSnapshots` | string[]        | —                                                                  |
 | `violations`    | object[]        | —                                                                  |
 
+Each test is judged in an AI session and a browser of its own. The lists above
+then hold the captures of every session. `tracePath`, `harPath`, and `videoPath`
+are `null`, and `sessions[]` names them per session. The file names carry the
+number of the check: `<slug>-<runId>-check2-trace.zip`,
+`<slug>-<runId>-check2.har`, `<slug>-<runId>-check2-checkpoint-1-1.png`.
+
 Screenshots and aria snapshots are taken once per open page just before
-teardown, numbered from 1.
+teardown (`-final-1`), and whenever the agent files a checkpoint
+(`-checkpoint-1-1`: first checkpoint, first page).
 
 ## Runner evidence
 
@@ -132,9 +172,10 @@ teardown, numbered from 1.
 is populated only when the runner owns a browser — that is, when the adapter
 declares `auth: "cdp-attach"` and either
 
-- `judge` **launched** the browser, because the run is pre-authenticated
-  (`login` stored a session, or a `storageState` is configured) and
-  `--credentials-in-prompt` was not passed; or
+- `judge` **launched** the browser, because the page is public
+  (`authRequired: false`, in a browser that knows no login), or because the run
+  is pre-authenticated (`login` stored a session, or a `storageState` is
+  configured) and `--credentials-in-prompt` was not passed; or
 - `judge` **attached** to a browser you already run, via `--cdp-url=` or
   `QA_BROWSER_CDP_URL`. Attaching wins when both are available.
 
@@ -151,8 +192,9 @@ An adapter that drives its own browser (`auth: "self-prelogin"`) leaves
 
 ### Intermediate checkpoints and uploads
 
-Hermes browse runs, and exec browse runs under `QA_AGENT_AUTH=cdp-attach`, can
-capture intermediate states through `qa_checkpoint`.
+Hermes, Claude, and Codex browse runs, and exec browse runs under
+`QA_AGENT_AUTH=cdp-attach`, can capture intermediate states through
+`qa_checkpoint`.
 `runnerEvidence.checkpoints` records each checkpoint's `checkId`, URL, and
 screenshot/ARIA `evidenceRefs`. An intermediate artifact owned by another check
 cannot satisfy a check's evidence requirement. Final snapshots remain available
@@ -184,10 +226,11 @@ more, the run pushes one violation:
   "detail": "HAR is not recorded for an attached browser (launch-time option)." }
 ```
 
-That violation is recorded, not verdict-moving. The consequence that matters:
-blocking adapters derive mutation and off-origin violations from the recorded
-HAR after the run, so with no HAR there is no post-run mutation analysis — the
-trace and the aria snapshots are what remain.
+That violation is recorded, not verdict-moving. The live request guards work in
+an attached browser too, in every tab of it. The consequence that matters is for
+an adapter without live guards: its violations come from the recorded HAR after
+the run, so with no HAR nothing looks for them. See
+[which adapters have live guards](./adapters.md#capability-descriptor).
 
 Closing the session on an attached browser disconnects the client. It never
 closes the browser the operator started.
@@ -299,7 +342,7 @@ Each kind adds its own fields on top:
 | `judge-retry` | `judge`    | `attempt`, `reason`, `error`                                    |
 | `judge`       | `judge`    | `status`, `cause`, `coverage`, `artifact` — or `status: "error"` plus `error` on a failed run |
 | `review`      | `review`   | `page`, `overallReview`, `unstable`, `packetSha256`             |
-| `deploy`      | `nightly`  | `page`, plus the caller's event fields                          |
+| `deploy`      | `nightly`  | `page`, `buildId`, `specHash`, `runId` of the judgment about that build, `judgeSkipped`. Written after the judge reached a verdict on that build, or when the build is skipped because an earlier one did. A judgment with another `runId`, such as one of your own runs, never lets `nightly` skip a build |
 | `slack`       | `slack`    | the posted verdict's fields                                     |
 | `ack`         | `ack`      | the acknowledged item and reason                                |
 

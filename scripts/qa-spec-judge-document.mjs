@@ -384,56 +384,34 @@ export function renderFriendlyQaSpecMarkdown(
   return doc;
 }
 
+/** The document one judge session reads: its blocks of the spec document, fenced as data. */
 export function buildJudgeBrowseDocument({
   page,
-  spec,
   plannedChecks = [],
-  specLiveMarkdown = null,
-  planSource = null,
+  planMarkdown,
   stagingLogin = null,
   alwaysRunScenarioIds = [],
   uploadFixtures = null,
-  specSourceFiles = {},
 }) {
-  const saved = specLiveMarkdown?.trim();
-  // No second H1 in the fallback: the session header above already titles the run.
-  // The appendices are derived from the spec, not from the plan prose, so they
-  // are appended either way: a saved live plan states intent but never carries
-  // the Playwright steps or the upload paths the judge needs to act.
-  const body = saved
-    ? saved
-    : renderGwtPlanFromSpec(spec, { alwaysRunScenarioIds }).trim();
-
-  // A saved live plan already lists its uploads (qa-spec-live-artifact renders
-  // them); a second list only doubles the prompt.
-  const planListsUploads = /^## Uploads$/m.test(body);
-  const appendices = renderLiveSpecAppendices({
-    spec,
-    uploadFixtures: planListsUploads ? null : uploadFixtures,
-    specSourceFiles,
-  }).trim();
-
+  const uploads = renderLiveSpecAppendices({ uploadFixtures }).trim();
   const sessionHeader = renderJudgeSessionHeader({
     page,
     stagingLogin,
     alwaysRunScenarioIds,
   });
 
-  return {
-    document: [
-      sessionHeader.trimEnd(),
-      "",
-      ...AUTHORITY_LINES,
-      "",
-      DATA_BEGIN,
-      "",
-      ...(plannedChecks.length ? ["## Check identities", "", "```json", stripDataMarkers(JSON.stringify(plannedChecks)), "```", ""] : []),
-      stripDataMarkers(body),
-      ...(appendices ? ["", stripDataMarkers(appendices)] : []),
-      "",
-      DATA_END,
-      "",
-    ].join("\n"),
-    planSource: saved ? (planSource ?? "spec-live.md") : "generated-from-json",
-  };
+  return [
+    sessionHeader.trimEnd(),
+    "",
+    ...AUTHORITY_LINES,
+    "",
+    DATA_BEGIN,
+    "",
+    ...(plannedChecks.length ? ["## Check identities", "", "```json", stripDataMarkers(JSON.stringify(plannedChecks)), "```", ""] : []),
+    stripDataMarkers(planMarkdown.trim()),
+    ...(uploads ? ["", stripDataMarkers(uploads)] : []),
+    "",
+    DATA_END,
+    "",
+  ].join("\n");
 }

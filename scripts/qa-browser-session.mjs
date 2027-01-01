@@ -15,14 +15,18 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   chmodSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
+import { reportableUrl } from "./judge-verdict.mjs";
 import { captureSettledEvidence } from "./qa-evidence.mjs";
 
 export const SESSION_PROFILE_DIR = join(".private", "qa-browser-profile");
@@ -140,6 +144,55 @@ function normalizeOrigins(origins) {
   );
 }
 
+function originOf(address) {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A browser's address without what can open it: user, path, and query. A hosted
+ * browser puts its key there, and messages end up in run records and CI logs.
+ *
+ * @param {string} address
+ */
+export function browserAddress(address) {
+  const origin = originOf(address);
+  return origin && origin !== "null" ? origin : "the configured address";
+}
+
+/** Playwright's messages repeat the address it tried, more than once. */
+function withoutBrowserKeys(text) {
+  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, browserAddress);
+}
+
+/**
+ * The tabs a capture may use. An agent can open a tab with a text of its own
+ * choice, and a capture is what its quotes are checked against. A project can
+ * set `allowedOrigins: false`; then there is nothing to tell the tabs apart by.
+ */
+function siteTabs(context, siteOrigins) {
+  const site = normalizeOrigins(siteOrigins);
+  if (site.size === 0) return context;
+  return { pages: () => context.pages().filter(page => site.has(originOf(page.url()))) };
+}
+
+/**
+ * What is open in the operator's browser that the run has no business with,
+ * except the browser's own pages, such as a new tab. A local file is named by
+ * its scheme only: its path is nobody else's business either.
+ */
+function otherSites(browser, siteOrigins) {
+  const site = normalizeOrigins(siteOrigins);
+  if (site.size === 0) return [];
+  const others = browser.contexts().flatMap(context => context.pages()).map(page => page.url())
+    .filter(address => address !== "" && !/^(?:about|chrome|edge):/i.test(address) && !site.has(originOf(address)))
+    .map(address => /^https?:/i.test(address) ? originOf(address) : `a ${address.slice(0, address.indexOf(":") + 1)} page`);
+  return [...new Set(others)];
+}
+
 function isMainFrameNavigation(request) {
   try {
     return request.isNavigationRequest() && !request.frame().parentFrame();
@@ -173,7 +226,7 @@ async function installRequestGuards(
         isMainFrameNavigation(request) &&
         !allowed.has(new URL(url).origin)
       ) {
-        violations.push({ kind: "off-origin-navigation", detail: url });
+        violations.push({ kind: "off-origin-navigation", detail: reportableUrl(url) });
         await route.abort("blockedbyclient");
         return;
       }
@@ -217,25 +270,71 @@ function firstVideo(context) {
  * a HAR of every request, and a settled screenshot + aria snapshot per open
  * page taken just before teardown. `recordVideoDir` saves the session as webm,
  * renamed from Playwright's random filename to `<label>.webm` so the file maps
- * back to the run that produced it.
+ * back to the run that produced it. `temporaryProfile` opens a browser that knows
+ * no login instead of the operator's profile.
  *
  * ponytail: capture is exposed as `capture(label)` rather than driven on an
  * interval, because the hermes adapter runs the agent with spawnSync — a timer
  * cannot fire while the event loop is blocked, so an interval would silently
  * capture nothing. `close()` calls it once for the settled end state, and an
  * async adapter can call it between steps.
+ *
+ * `allowedOrigins` and `blockMutations` switch the live guards on, so a run whose
+ * agent freezes this process leaves them out. `siteOrigins` says which tabs show
+ * the site under test, which every run knows.
  */
 export async function launchAuthenticatedBrowser({
   root = process.cwd(),
   recordVideoDir = null,
   evidenceDir = null,
   allowedOrigins = [],
+  siteOrigins = allowedOrigins,
   blockMutations = false,
   label = "session",
   chromiumFactory = importChromium,
   sessionCookies = [],
+  temporaryProfile = false,
 } = {}) {
-  const profileDir = assertPrivateProfileDir(root);
+  // A profile that knows no login, for a page that needs none: the operator's
+  // session has no business on a public page.
+  const profile = temporaryProfile
+    ? createTemporaryFolder("qa-public-profile-")
+    : { dir: assertPrivateProfileDir(root), remove: () => {} };
+  // Playwright's own folder for the raw trace outlives an interrupted run, and
+  // the trace shows signed-in pages.
+  const traces = evidenceDir ? createTemporaryFolder("qa-trace-") : null;
+  const removeFolders = () => {
+    profile.remove();
+    traces?.remove();
+  };
+  try {
+    return await launchIntoProfile(profile.dir, {
+      recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+      tracesDir: traces?.dir, removeFolders,
+    });
+  } catch (error) {
+    removeFolders();
+    throw error;
+  }
+}
+
+/** A folder that goes away with the browser, and with the process when that ends first. */
+function createTemporaryFolder(prefix) {
+  // mkdtemp creates the directory owner-only.
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const remove = () => {
+    process.removeListener("exit", remove);
+    // Chromium can still be writing its last files for a moment after it closed.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+  process.once("exit", remove);
+  return { dir, remove };
+}
+
+async function launchIntoProfile(profileDir, {
+  recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
+  tracesDir, removeFolders,
+}) {
   const chromium = await chromiumFactory();
   const port = await findFreePort();
   if (evidenceDir) mkdirSync(evidenceDir, { recursive: true });
@@ -252,6 +351,7 @@ export async function launchAuthenticatedBrowser({
 
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
+    ...(tracesDir ? { tracesDir } : {}),
     // The CDP endpoint is loopback-only but UNAUTHENTICATED for as long as the
     // agent runs: any process running as this user can attach and drive the
     // authenticated session. Chromium and Playwright offer no authentication
@@ -265,21 +365,18 @@ export async function launchAuthenticatedBrowser({
     ...(evidence.harPath ? { recordHar: { path: evidence.harPath } } : {}),
   });
 
-  if (sessionCookies.length > 0) {
-    try {
-      await context.addCookies(sessionCookies);
-    } catch (error) {
-      await context.close().catch(() => {});
-      throw error;
+  try {
+    if (sessionCookies.length > 0) await context.addCookies(sessionCookies);
+    if (allowedOrigins.length > 0 || blockMutations) {
+      await installRequestGuards(context, {
+        allowedOrigins,
+        blockMutations,
+        violations: evidence.violations,
+      });
     }
-  }
-
-  if (allowedOrigins.length > 0 || blockMutations) {
-    await installRequestGuards(context, {
-      allowedOrigins,
-      blockMutations,
-      violations: evidence.violations,
-    });
+  } catch (error) {
+    await context.close().catch(() => {});
+    throw error;
   }
 
   if (evidenceDir) {
@@ -297,7 +394,7 @@ export async function launchAuthenticatedBrowser({
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      context,
+      siteTabs(context, siteOrigins),
       evidenceDir,
       captureLabel
     );
@@ -333,6 +430,7 @@ export async function launchAuthenticatedBrowser({
         detail: describe(error),
       });
     }
+    removeFolders();
     if (video) {
       try {
         const produced = await video.path();
@@ -364,12 +462,16 @@ export async function launchAuthenticatedBrowser({
  * Evidence is thinner than a runner-launched context: tracing and per-page
  * capture work, HAR does not, because `recordHar` is a launch-time option and
  * this context already exists. `close()` disconnects; it never closes the
- * operator's browser.
+ * operator's browser. The request guards cover every tab of that browser while
+ * the run is connected, because the agent can switch between them.
  */
 export async function connectExistingBrowser({
   cdpUrl,
   evidenceDir = null,
   label = "session",
+  allowedOrigins = [],
+  siteOrigins = allowedOrigins,
+  blockMutations = false,
   chromiumFactory = importChromium,
 } = {}) {
   if (!cdpUrl) {
@@ -394,7 +496,7 @@ export async function connectExistingBrowser({
     browser = await chromium.connectOverCDP(cdpUrl);
   } catch (cause) {
     throw new EnvironmentError(
-      `Could not attach to a browser at ${cdpUrl}: ${describe(cause)}`,
+      `Could not attach to a browser at ${browserAddress(cdpUrl)}: ${withoutBrowserKeys(describe(cause))}`,
       {
         hint: [
           "Start Chrome with a dedicated profile and remote debugging, sign in there, then re-run:",
@@ -406,7 +508,25 @@ export async function connectExistingBrowser({
     );
   }
 
+  // The agent could read them, and what they do in the background would count
+  // against the page under test.
+  const others = otherSites(browser, siteOrigins);
+  if (others.length > 0) {
+    await browser.close();
+    throw new EnvironmentError(`The browser at ${browserAddress(cdpUrl)} has tabs open on other sites: ${others.join(", ")}.`, {
+      hint: "Close them, or start a browser for QA only. Sign in to the site under test there, and leave no other tab open.",
+    });
+  }
+
   const context = browser.contexts()[0] ?? (await browser.newContext());
+  if (allowedOrigins.length > 0 || blockMutations) {
+    try {
+      await installRequestGuards(context, { allowedOrigins, blockMutations, violations: evidence.violations });
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
 
   if (evidenceDir) {
     try {
@@ -427,7 +547,7 @@ export async function connectExistingBrowser({
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
     const captured = await captureSettledEvidence(
-      context,
+      siteTabs(context, siteOrigins),
       evidenceDir,
       captureLabel
     );

@@ -58,18 +58,20 @@ test("shows health score on dashboard", async ({ page }) => {
 });
 ```
 
-**② `abstract-ai` → `dashboard-qa-spec-live.md`** — CI mock literals become intent, because they cannot be replayed live.
+**② `spec-doc` → `dashboard.qa-spec.md`** — one document per page, next to its specs. CI mock literals become intent, because they cannot be replayed live. You correct the sentences and commit the file; only new or changed tests are written again.
 
 ```markdown
 ### ACTIVE — shows health score on dashboard
 
-Given the health widget is backed by mocked API data in CI (`98 pts`, `Excellent`)
-When I view the health-score area in read-only mode
-Then a numeric score with its unit and a readable status label are shown — exact
-mock values are not required; a loading or label-only widget is ambiguous
+Policy: mock-judgment · Source: dashboard.spec.ts
+
+Given: the dashboard is open for an account that has a health score
+When: in mock-judgment mode, read the health-score area without changing anything
+Then: a numeric score with its unit and a readable status label are shown. mutations: 0
+Never: the score area is empty, keeps loading, or shows a label without a number
 ```
 
-**③ `judge` → `dashboard-hermes-judgment.md`** — the agent browses, the harness scores.
+**③ `judge` → `dashboard-hermes-judgment.md`** — the agent browses, the harness scores. Every test gets an AI session and a browser of its own, sees only its own block, and is retried alone; the page gets the worst result.
 
 ```markdown
 - Status: **manual_review**  ·  Cause: SPEC_GAP  ·  Run: `run-4f2a91c0`
@@ -89,7 +91,7 @@ Out of `fail` because the widget is present; out of `pass` because the plan aske
 Result: **manual_review** · cause SPEC_GAP · judge confidence high
 
 Contract (frozen live plan, do not restate it differently):
-- Then: a numeric score with its unit and a readable status label are shown
+- Then: a numeric score with its unit and a readable status label are shown. mutations: 0
 
 Origin: spec file `dashboard.spec.ts` · policy `@qa-live-policy: mock-judgment`
 
@@ -102,7 +104,9 @@ Piped into a coding agent, or filed as a GitHub issue by `nightly --with-issues`
 ## Annotations
 
 QA intent lives in the specs you already have, as `//` comments. `spec` reads
-them; nothing else in the pipeline reads your test code.
+them. `spec-doc` also shows each live test's body to the agent that writes the
+document: the title is the claim, the code only clears up what the title leaves
+open. `judge` reads the document and never your test code.
 
 **File-level** — at the top of the file, before the imports:
 
@@ -185,9 +189,10 @@ Full walkthrough: [docs/how-to/close-the-loop.md](docs/how-to/close-the-loop.md)
 
 ## Commands
 
-Fifteen commands. The pipeline is `spec`, `abstract-ai`, `judge`, `review`, and
+Sixteen commands. The pipeline is `spec`, `abstract-ai`, `judge`, `review`, and
 the optional notifiers `slack` and `issues`; `nightly` runs them over one page or
-every page. `login` gives the judge a session, `doctor` preflights the setup, and
+every page. `spec-doc` is `spec` and `abstract-ai` in one step: run it after a test
+changes, then review the document. `login` gives the judge a session, `doctor` preflights the setup, and
 `show`, `report`, and `ack` triage what came back. `handoff` turns a verdict into
 a fix-planning task you can pipe into a coding agent. `demo` runs the whole
 pipeline offline. `benchmark` checks frozen verdict cases without a model:
@@ -211,8 +216,10 @@ with `QA_BROWSER_PROVIDER`. These are separate settings. The defaults are
 | AI adapter | What runs | Login/browser model | Browserbase judge |
 | --- | --- | --- | --- |
 | `hermes` | Hermes Agent with your configured model | Attaches to the runner's authenticated browser over CDP | Supported |
+| `claude` | Claude Code, signed in on this machine | Uses the runner's browser through one restricted command; needs `agent-browser` | Not yet validated |
+| `codex` | Codex, signed in on this machine | Same, inside a Codex sandbox that cannot read your home folder; `judge` on macOS only | Not yet validated |
 | `aside` | `aside exec` | Uses Aside's own browser and prelogin or storage-state seeding | Not supported |
-| `exec` | Your configured CLI, including Claude Code or Codex | CDP attach when `QA_AGENT_AUTH=cdp-attach`; otherwise legacy credentials-in-prompt | Only with a CDP-capable browser tool |
+| `exec` | Any other CLI you configure | CDP attach when `QA_AGENT_AUTH=cdp-attach`; otherwise legacy credentials-in-prompt | Only with a CDP-capable browser tool |
 | `stagehand` | Optional Stagehand 3.7.3 SDK; configurable model API | Runner-owned local browser or explicit CDP attach | Not yet validated |
 | `fixture` | Deterministic local JSON, no model | Does not browse or verify a live site | Not supported |
 | Custom module | A project-relative or installed adapter module | Declares its own capabilities | Only when it declares and implements `cdp-attach` |
@@ -223,12 +230,16 @@ Hermes, Aside, Claude Code, Codex, fixtures, and custom modules.
 [Adapter reference](docs/reference/adapters.md) lists all variables and the
 capability contract.
 
-For example, after configuring your page, generating its live plan, authenticating
-the selected agent CLI, and preparing the site's login session:
+For example, after configuring your page, signing in to Claude Code, and preparing
+the site's login session:
 
 ```bash
-QA_AI_ADAPTER=hermes npx playwright-spec-for-ai-agent doctor --page=dashboard
-QA_AI_ADAPTER=hermes npx playwright-spec-for-ai-agent judge --page=dashboard
+npm install -g agent-browser   # the browser command Claude and Codex drive
+export QA_AI_ADAPTER=claude    # or codex, on macOS
+
+npx playwright-spec-for-ai-agent doctor --page=dashboard
+npx playwright-spec-for-ai-agent spec-doc --page=dashboard   # review and commit the document
+npx playwright-spec-for-ai-agent judge --page=dashboard
 ```
 
 `doctor` checks setup without spending an agent run. A passing configuration

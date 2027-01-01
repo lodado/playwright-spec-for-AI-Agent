@@ -190,7 +190,9 @@ borrows the session.
    The command prints and exits; it opens nothing. On Linux the first line is
    `google-chrome` instead of the macOS app path, with the same flags.
 
-2. Start that browser with the dedicated `--user-data-dir` and sign in.
+2. Start that browser with the dedicated `--user-data-dir` and sign in. Close
+   every tab that shows another site, such as the identity provider's, or a local
+   file: `judge` refuses to attach while one is open, because the agent could read it.
 
 3. Judge through it:
 
@@ -232,16 +234,20 @@ can capture depends on how that context came to exist.
 | Screenshots + aria snapshots              | yes             | yes              | no                    |
 | HAR                                       | yes             | no               | no                    |
 | Video (`QA_RECORD_VIDEO`)                 | yes             | no               | no                    |
-| Origin pinning / read-only mutation guard | yes             | no               | no                    |
+| Origin pinning / read-only mutation guard | yes             | live guards only | no                    |
 
 - **HAR is a launch-time option.** An attached context already exists, so it
   cannot be recorded. The run does not pretend otherwise: it records a
   `capture-unavailable` violation reading `HAR is not recorded for an attached
   browser (launch-time option).`
-- **Origin pinning and the read-only mutation guard travel with the HAR.** A
-  blocking adapter gets them from post-run HAR inspection, and an attached
-  browser has no HAR — so on this path neither is enforced. Judge a read-only
-  plan, or accept that a stray navigation or non-GET request will not be caught.
+- **The live request guards cover every tab of an attached browser.** While a
+  run is connected, a read-only plan stops every write in that browser, also in a
+  second tab of the same site, and records it against the run. Start a browser
+  for QA only, and do not work in it while a run is on.
+- **An adapter without live guards has none here.** It gets its checks from the
+  HAR after the run, and an attached browser has no HAR. The
+  [adapters reference](../reference/adapters.md#capability-descriptor) lists
+  which adapters those are.
 - **`close()` disconnects; it never closes your browser.** The tool did not
   launch it, so it is not the tool's to close. The window stays as you left it.
 - **The CDP endpoint is unauthenticated** for as long as the run lasts, on both

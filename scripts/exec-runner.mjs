@@ -78,24 +78,27 @@ export function execAdapterCapabilities() {
     supportsMaxTurns: false,
     supportsToolsetDisable: false,
     supportsVideo: auth === "cdp-attach",
+    browserTools: auth === "cdp-attach",
   };
 }
 
-const CHECKPOINT_SCRIPT = fileURLToPath(new URL("./qa-checkpoint.mjs", import.meta.url));
-const UPLOAD_SCRIPT = fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
+export const CHECKPOINT_SCRIPT = fileURLToPath(new URL("./qa-checkpoint.mjs", import.meta.url));
+export const UPLOAD_SCRIPT =fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
 
 /**
  * A terminal-only CLI cannot load Hermes's plugin, so it reaches the same
  * runner-owned browser tools server through shell commands. The note names the
  * command; the token travels only in the child's environment.
  */
-function withBrowserTools(query, env, browserTools) {
+export function withBrowserTools(query, env, browserTools) {
   const childEnv = { ...env };
   delete childEnv.QA_BROWSER_TOOLS_URL;
   delete childEnv.QA_BROWSER_TOOLS_TOKEN;
+  delete childEnv.QA_BROWSER_TOOLS_SOCKET;
   if (!browserTools) return { query, env: childEnv };
   childEnv.QA_BROWSER_TOOLS_URL = browserTools.url;
   childEnv.QA_BROWSER_TOOLS_TOKEN = browserTools.token;
+  if (browserTools.socket) childEnv.QA_BROWSER_TOOLS_SOCKET = browserTools.socket;
   const note = [
     "## qa_checkpoint and qa_upload_fixture in this run",
     `qa_checkpoint is available as a shell command: "${process.execPath}" "${CHECKPOINT_SCRIPT}" <checkId> <full-url>`,

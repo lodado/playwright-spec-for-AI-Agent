@@ -36,6 +36,8 @@ const CAUSE_PRIORITY = [
 
 const CHECK_RESULTS = new Set(["pass", "fail", "skip", "manual_review"]);
 const STATUSES = new Set(["pass", "fail", "manual_review"]);
+const DEFECTS = new Set(["PRODUCT_DEFECT", "HARNESS_DEFECT"]);
+const SKIP_REASONS = new Set(["not-applicable", "blocked"]);
 const CONFIDENCES = new Set(["high", "medium", "low"]);
 const SEVERITY = { pass: 0, manual_review: 1, fail: 2 };
 
@@ -76,15 +78,82 @@ export function normalizeCause(value, { result = "fail" } = {}) {
   return CAUSES.includes(raw) && raw !== "NONE" ? raw : "HARNESS_DEFECT";
 }
 
+const RECORDING_KEYS = ["tracePath", "harPath", "videoPath"];
+const CAPTURE_KEYS = ["screenshots", "ariaSnapshots"];
+
+/**
+ * Every file the runner captured for a run, with what it is. A run with several
+ * AI sessions has one set of recordings per session.
+ *
+ * @returns {Array<{ kind: string, path: string }>}
+ */
+export function listRunnerFiles(runnerEvidence) {
+  if (!runnerEvidence || typeof runnerEvidence !== "object") return [];
+  const recordings = [runnerEvidence, ...(Array.isArray(runnerEvidence.sessions) ? runnerEvidence.sessions : [])]
+    .flatMap(source => RECORDING_KEYS.map(kind => ({ kind, path: source?.[kind] })));
+  const captures = CAPTURE_KEYS.flatMap(kind =>
+    (Array.isArray(runnerEvidence[kind]) ? runnerEvidence[kind] : []).map(path => ({ kind, path }))
+  );
+  return [...recordings, ...captures].filter(({ path }) => typeof path === "string" && path.length > 0);
+}
+
+/**
+ * The evidence record of a run from its sessions' evidence. One session keeps
+ * its record as it is.
+ */
+export function mergeRunnerEvidence(evidences) {
+  const recorded = evidences.filter(Boolean);
+  if (recorded.length < 2) return recorded[0] ?? null;
+  const all = key => recorded.flatMap(evidence => (Array.isArray(evidence[key]) ? evidence[key] : []));
+  return {
+    tracePath: null,
+    harPath: null,
+    videoPath: null,
+    screenshots: all("screenshots"),
+    ariaSnapshots: all("ariaSnapshots"),
+    violations: all("violations"),
+    checkpoints: all("checkpoints"),
+    uploads: all("uploads"),
+    sessions: recorded.map(({ tracePath = null, harPath = null, videoPath = null }) => ({ tracePath, harPath, videoPath })),
+  };
+}
+
+/**
+ * One browser served every session (a remote browser is rented for the whole
+ * run), so its evidence arrives once, at the end. A session may cite only what
+ * its own attempt captured or uploaded, not what another session or an attempt
+ * that failed left behind. What the browser showed when it closed belongs to
+ * the last session.
+ *
+ * @template {{ ownEvidence?: { checkpoints: any[], uploads: any[] } | null }} S
+ * @param {S[]} sessions
+ * @param {any} evidence
+ * @returns {Array<S & { runnerEvidence: any }>}
+ */
+export function shareRunnerEvidence(sessions, evidence) {
+  const filesOf = checkpoints => new Set((checkpoints ?? []).flatMap(checkpoint => checkpoint.evidenceRefs ?? []));
+  const requested = filesOf(evidence.checkpoints);
+  return sessions.map((session, index) => {
+    const { checkpoints = [], uploads = [] } = session.ownEvidence ?? {};
+    const own = filesOf(checkpoints);
+    const isLast = index === sessions.length - 1;
+    const only = files => (Array.isArray(files) ? files.filter(file => own.has(file) || (isLast && !requested.has(file))) : []);
+    return {
+      ...session,
+      runnerEvidence: {
+        ...evidence,
+        screenshots: only(evidence.screenshots),
+        ariaSnapshots: only(evidence.ariaSnapshots),
+        checkpoints,
+        uploads,
+      },
+    };
+  });
+}
+
 /** Paths recorded by the runner for this run, never agent-supplied paths. */
 export function collectEvidenceArtifacts(runnerEvidence) {
-  return new Set([
-    runnerEvidence?.tracePath,
-    runnerEvidence?.harPath,
-    runnerEvidence?.videoPath,
-    ...(Array.isArray(runnerEvidence?.screenshots) ? runnerEvidence.screenshots : []),
-    ...(Array.isArray(runnerEvidence?.ariaSnapshots) ? runnerEvidence.ariaSnapshots : []),
-  ].filter(file => typeof file === "string" && file.length > 0));
+  return new Set(listRunnerFiles(runnerEvidence).map(({ path }) => path));
 }
 
 /** Resolve citations against this run's captures; prose alone is not evidence. */
@@ -288,6 +357,22 @@ function dedupeViolations(violations = []) {
 }
 
 /**
+ * An address that may go into a report. A login redirect carries its one-time
+ * code or token in the query or fragment, and a violation ends up in Slack and
+ * GitHub issues.
+ *
+ * @param {string} address
+ */
+export function reportableUrl(address) {
+  const url = new URL(address);
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
+
+/**
  * Post-run HAR inspection — the only guard available with a blocking adapter,
  * whose spawnSync freezes the event loop so no live `context.route` handler can
  * run. `allowedOrigins` is the staging origin set; with none configured there is
@@ -323,7 +408,7 @@ export function analyzeHarViolations(
     const isDocument = entry?._resourceType === "document";
 
     if (allowed.size > 0 && isDocument && !allowed.has(parsed.origin)) {
-      violations.push({ kind: "off-origin-navigation", detail: url });
+      violations.push({ kind: "off-origin-navigation", detail: reportableUrl(url) });
       continue;
     }
     if (
@@ -396,10 +481,15 @@ function deriveCause({ status, declared, checks, violations }) {
  */
 
 /**
- * File access arrives in `options`: the shell passes `evidenceIo` from node-io.mjs.
+ * @typedef {string | { checkId?: string, item: string, [key: string]: unknown }} PlannedCheck
+ */
+
+/**
+ * The decision of a run with one AI session. File access arrives in `options`:
+ * the shell passes `evidenceIo` from node-io.mjs.
  *
  * @param {JsonValue} [raw] agent JSON, untrusted output of a user-selectable adapter
- * @param {{ plannedChecks?: Array<string | { checkId?: string, item: string, [key: string]: unknown }>,
+ * @param {{ plannedChecks?: PlannedCheck[],
  *           runnerEvidence?: object | null,
  *           violations?: Array<{ kind: string, detail?: string }>,
  *           fileExists: (path: string) => boolean,
@@ -407,14 +497,15 @@ function deriveCause({ status, declared, checks, violations }) {
  * @returns {BrowseDecision}
  */
 export function normalizeBrowseDecision(raw = {}, options) {
-  const {
-    plannedChecks = [],
-    runnerEvidence = null,
-    violations = [],
-    fileExists,
-    readText,
-  } = options;
-  const evidenceOptions = { fileExists, readText, ariaCache: new Map() };
+  const { plannedChecks = [], runnerEvidence = null, ...rest } = options;
+  return decideSessions([{ raw, plannedChecks, runnerEvidence }], { ...rest, planRequired: false });
+}
+
+/**
+ * One session's reported checks, each held against the evidence of that session
+ * only: text another session saw proves nothing about this check.
+ */
+function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null }, evidenceOptions, floorNotes) {
   const plannedById = new Map(plannedChecks.filter(check => check?.checkId).map(check => [check.checkId, check]));
   const plannedByItem = new Map();
   for (const planned of plannedChecks) {
@@ -422,9 +513,8 @@ export function normalizeBrowseDecision(raw = {}, options) {
       plannedByItem.set(planned.item, plannedByItem.has(planned.item) ? null : planned);
     }
   }
-  const floorNotes = [];
 
-  const checks = (Array.isArray(raw.checks) ? raw.checks : []).map(check => {
+  return (Array.isArray(raw.checks) ? raw.checks : []).map(check => {
     const checkId = check?.checkId == null
       ? plannedByItem.get(check?.item)?.checkId ?? ""
       : typeof check.checkId === "string" ? check.checkId.trim() : "";
@@ -457,7 +547,12 @@ export function normalizeBrowseDecision(raw = {}, options) {
       floorNotes.push(`"${item}" reported an unrecognised result`);
     }
     let demotedFrom = null;
-    if (result === "pass") {
+    if (plannedCheck?.unwritten && result !== "fail") {
+      // There was no question to answer, so no answer but a failure counts.
+      if (result === "pass") demotedFrom = "pass";
+      result = "manual_review";
+      floorNotes.push(`"${item}" has no sentences in the spec document to judge it by`);
+    } else if (result === "pass") {
       if (confidence === "low") {
         result = "manual_review";
         demotedFrom = "pass";
@@ -475,6 +570,14 @@ export function normalizeBrowseDecision(raw = {}, options) {
       }
     }
 
+    // "Not applicable" takes a test out of the verdict, so it has to be shown on
+    // the page like a pass. Without that it is a skip nobody explained.
+    let skipReason = result === "skip" && SKIP_REASONS.has(check?.skipReason) ? check.skipReason : null;
+    if (skipReason === "not-applicable" && evidenceRefs.length === 0) {
+      skipReason = null;
+      floorNotes.push(`"${item}" was called not applicable without citing concrete evidence`);
+    }
+
     return {
       ...(checkId ? { checkId } : {}),
       item,
@@ -485,24 +588,77 @@ export function normalizeBrowseDecision(raw = {}, options) {
       evidenceRefs: evidenceRefs.length ? evidenceRefs : checkpointRefs,
       ...(requiredUploads.length ? { uploadRefs } : {}),
       ...(demotedFrom ? { demotedFrom } : {}),
+      ...(skipReason ? { skipReason } : {}),
     };
   });
+}
 
+/**
+ * A session whose only finding is that its test does not apply to this account
+ * says nothing about the page, unless it calls the page a failure or blames a
+ * defect all the same. Any other skip means the session could not do its work,
+ * so it still counts. A status nobody defined may mean anything, a failure too.
+ */
+function isNotApplicable({ raw, checks }) {
+  const reported = Array.isArray(raw.checks) ? raw.checks : [];
+  const blamesDefect = [raw, ...reported].some(claim => DEFECTS.has(normalizeCause(claim?.cause, { result: "skip" })));
+  return STATUSES.has(raw.status) && raw.status !== "fail" && !blamesDefect
+    && checks.length > 0 && checks.every(check => check.skipReason === "not-applicable");
+}
+
+/**
+ * The verdict of a run from all of its AI sessions. It is the worst of what the
+ * sessions claim and what their checks show; no session can raise it.
+ *
+ * @param {Array<{ raw?: any, plannedChecks?: PlannedCheck[], runnerEvidence?: any }>} sessions
+ * @param {{ violations?: Array<{ kind: string, detail?: string }>,
+ *           fileExists: (path: string) => boolean,
+ *           readText: (path: string) => string,
+ *           planRequired?: boolean }} options `planRequired: false` reads an answer that has no plan to compare with
+ * @returns {BrowseDecision}
+ */
+export function decideSessions(sessions, { violations = [], fileExists, readText, planRequired = true }) {
+  const evidenceOptions = { fileExists, readText, ariaCache: new Map() };
+  const floorNotes = [];
+  const reports = sessions.map(session => ({
+    raw: session.raw ?? {},
+    plannedChecks: session.plannedChecks ?? [],
+    checks: normalizeSessionChecks({ ...session, raw: session.raw ?? {} }, evidenceOptions, floorNotes),
+  }));
+  const applicable = reports.filter(report => !isNotApplicable(report));
+  const counted = applicable.length ? applicable : reports;
+
+  const plannedChecks = reports.flatMap(report => report.plannedChecks);
+  const ownIds = report => report.plannedChecks.map(planned => planned?.checkId);
+  // A session answers for its own checks. One that reports another session's
+  // check loses the id, so the report counts as unplanned instead of covering a
+  // check nobody ran.
+  const checks = reports.flatMap(report =>
+    report.checks.map(({ checkId, ...check }) =>
+      checkId && (ownIds(report).includes(checkId) || !plannedChecks.some(planned => planned?.checkId === checkId))
+        ? { checkId, ...check }
+        : check
+    )
+  );
   const coverage = buildCoverage(plannedChecks, checks);
   const uniqueViolations = dedupeViolations(violations);
 
-  // A run where nothing was actually executed (all skip, e.g. login failure)
+  // A session where nothing was actually executed (all skip, e.g. login failure)
   // must never report green — same principle as pytest exit code 5 / Playwright
   // "no tests found".
-  const executed = checks.filter(check => check.result !== "skip");
-  if (executed.length === 0) floorNotes.push("no check was executed");
+  const idle = counted.filter(report => report.checks.every(check => check.result === "skip"));
+  if (idle.length === counted.length) floorNotes.push("no check was executed");
+  else if (idle.length) floorNotes.push(`not executed: ${idle.map(plannedNames).join(", ")}`);
   let derived = checks.some(check => check.result === "fail")
     ? "fail"
-    : checks.some(check => check.result === "manual_review") ||
-        executed.length === 0
+    : checks.some(check => check.result === "manual_review") || idle.length
       ? "manual_review"
       : "pass";
 
+  if (planRequired && plannedChecks.length === 0) {
+    derived = worst(derived, "manual_review");
+    floorNotes.push("the plan has no test, so nothing the agent reports can show the page works");
+  }
   if (coverage.missing.length > 0) {
     derived = worst(derived, "manual_review");
     floorNotes.push(
@@ -526,8 +682,10 @@ export function normalizeBrowseDecision(raw = {}, options) {
   // it: if the agent said manual_review/fail, checks cannot turn that into pass.
   // A top-level skip, a missing status or any other string is not a verdict the
   // agent gave: it claims manual_review, so it can never end as a pass.
-  const claim = STATUSES.has(raw.status) ? raw.status : "manual_review";
-  if (!STATUSES.has(raw.status)) {
+  const claimOf = ({ raw }) => (STATUSES.has(raw.status) ? raw.status : "manual_review");
+  const claim = counted.map(claimOf).reduce(worst);
+  for (const { raw } of counted) {
+    if (STATUSES.has(raw.status)) continue;
     floorNotes.push(
       raw.status === undefined
         ? "the agent reported no status"
@@ -539,12 +697,19 @@ export function normalizeBrowseDecision(raw = {}, options) {
     floorNotes.push(`the checks derive ${status} where the agent claimed ${claim}`);
   }
 
-  const summary = String(raw.summary ?? "Hermes QA judgment completed.");
+  // The sessions that gave the final status explain it; when the checks alone
+  // lowered the run, any counted session may.
+  const deciding = counted.filter(report => claimOf(report) === status);
+  const declared = CAUSE_PRIORITY.find(cause =>
+    (deciding.length ? deciding : counted).some(({ raw }) => normalizeCause(raw.cause, { result: "skip" }) === cause)
+  );
+  const summary = joinSessionTexts(reports, raw => raw.summary ?? "Hermes QA judgment completed.");
+  const agentMetas = reports.map(report => report.raw.agentMeta).filter(Boolean);
   return {
     status,
     cause: deriveCause({
       status,
-      declared: raw.cause,
+      declared,
       checks,
       violations: uniqueViolations,
     }),
@@ -553,11 +718,35 @@ export function normalizeBrowseDecision(raw = {}, options) {
       : summary,
     checks,
     coverage,
-    evidence: Array.isArray(raw.evidence) ? raw.evidence.map(String) : [],
-    recommendedAction: raw.recommendedAction ?? "",
-    source: raw.source ?? "hermes-agent",
+    evidence: reports.flatMap(({ raw }) => (Array.isArray(raw.evidence) ? raw.evidence.map(String) : [])),
+    recommendedAction: joinSessionTexts(reports, raw => raw.recommendedAction ?? ""),
+    source: reports[0]?.raw.source ?? "hermes-agent",
     violations: uniqueViolations,
-    ...(raw.agentMeta ? { agentMeta: raw.agentMeta } : {}),
+    ...(agentMetas.length ? { agentMeta: mergeAgentMeta(agentMetas) } : {}),
+  };
+}
+
+function plannedNames({ plannedChecks }) {
+  return plannedChecks.map(planned => (typeof planned === "string" ? planned : planned.item)).join(", ");
+}
+
+/** One session keeps its own words; several are told apart by their check. */
+function joinSessionTexts(reports, read) {
+  if (reports.length === 1) return String(read(reports[0].raw));
+  return reports
+    .map(report => ({ name: plannedNames(report), text: String(read(report.raw)).trim() }))
+    .filter(({ text }) => text)
+    .map(({ name, text }) => `${name}: ${text}`)
+    .join("\n");
+}
+
+/** The sessions ran one after another, so the run took their sum. */
+function mergeAgentMeta(metas) {
+  if (metas.length === 1) return metas[0];
+  return {
+    ...metas[0],
+    durationMs: metas.reduce((total, meta) => total + (Number(meta.durationMs) || 0), 0),
+    sessions: metas.length,
   };
 }
 

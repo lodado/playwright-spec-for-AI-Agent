@@ -57,7 +57,8 @@ npx playwright-spec-for-ai-agent issues --page=dashboard --dry-run
 calling the GitHub API. Check that each unsettled check shows its frozen
 Given/When/Then, its spec file, and the reviewer's flags. If the contract is
 missing for a check, the document says so rather than inventing one — that is
-usually a sign `abstract-ai` never ran for the current spec.
+usually a sign that the page's spec document has no sentences for that test. Run
+`spec-doc` and judge again.
 
 ## 3. Give the workflow permission to file
 

@@ -1,19 +1,33 @@
 /**
- * Compact payload for abstract-ai (GWT livePlan + @qa-live-policy only).
+ * Compact payload for abstract-ai.
  *
- * The agent is given the test titles and every QA annotation the spec declares,
- * but not the Playwright body. A title is a claim about behaviour; asking the
- * agent to restate a body it was just shown produces a plan that paraphrases
- * the implementation instead of describing the user-visible outcome the check
- * is supposed to defend. The source is still quoted for the judge, which needs
- * to verify against what the test actually does.
+ * The agent is given the test titles, every QA annotation the spec declares,
+ * and each test's Playwright body as `source`. The title stays the claim: the
+ * prompt lets the body settle only what a title leaves unclear. A body that
+ * outranks its title produces a plan that paraphrases the implementation and
+ * loses whatever the title claims beyond it.
  *
  * The annotations travel with it: they are the declared contract (which page,
  * which scenario, which policy, which upload fixtures), and the plan has to be
  * written against that contract rather than against a guess at it.
  */
+import { testBody } from "./qa-spec-doc.mjs";
+import { isLiveSkippedTest } from "./spec-live-filter.mjs";
 
-export function buildGwtPromptSpec(spec) {
+/** Long enough for a real flow; past it a body stops clarifying its title. */
+export const MAX_SOURCE_CHARS = 3_200;
+
+/**
+ * @param {any} spec
+ * @param {Record<string, string>} sources spec file name -> source text
+ */
+export function buildGwtPromptSpec(spec, sources = {}) {
+  const sourceOf = (scenario, test) => {
+    const body = testBody(sources, { sourceFile: scenario.sourceFile, title: test.title }).trim();
+    return body.length > MAX_SOURCE_CHARS
+      ? `${body.slice(0, MAX_SOURCE_CHARS)}\n// … cut at ${MAX_SOURCE_CHARS} characters`
+      : body;
+  };
   return {
     scenarios: (spec?.scenarios ?? []).map(scenario => ({
       scenarioId: scenario.scenarioId,
@@ -32,6 +46,10 @@ export function buildGwtPromptSpec(spec) {
         // refuses every other policy), so no other test is told it uploads.
         ...(test.fixtures && test.liveRunPolicy === "executable-interaction"
           ? { fixtures: test.fixtures }
+          : {}),
+        // A blocked test never runs live, so its code has nothing to clarify.
+        ...(!isLiveSkippedTest(test) && sourceOf(scenario, test)
+          ? { source: sourceOf(scenario, test) }
           : {}),
       })),
     })),

@@ -10,6 +10,16 @@ node bin/playwright-spec-for-ai-agent.mjs demo           # offline end-to-end ru
 npm run test:formal            # Bend world/trace conformance and proof re-checks (local Oracle artifacts + Bend)
 ```
 
+A change to how a judge run starts, stops, or cleans up its sessions needs the TLA+
+check too. It needs Java and
+[`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases), and CI does not run it:
+
+```bash
+export TLA2TOOLS_JAR=~/tools/tla/tla2tools.jar
+node scripts/__tests__/formal/tla/check.mjs         # no counterexample as built; one for each safeguard switched off
+node scripts/__tests__/formal/tla/record-runs.mjs   # real runs with stand-in CLIs, followed in the model
+```
+
 `demo` serves the bundled app on a local port and runs spec → abstract-ai →
 judge → review with `QA_AI_ADAPTER=fixture`: no model, no credentials, no
 network. It is the fastest way to see a change move through every stage. Every
@@ -24,6 +34,7 @@ source of truth for which script owns which stage.
 | Command | Script |
 | --- | --- |
 | `spec` | `scripts/extract-page-e2e-spec.mjs` |
+| `spec-doc` | `scripts/run-qa-spec-doc.mjs` (`spec`, then `abstract-ai`) |
 | `abstract-ai` | `scripts/run-hermes-spec-abstractor.mjs` |
 | `login` | `scripts/run-qa-login.mjs` |
 | `judge` | `scripts/run-hermes-page-judge.mjs` |

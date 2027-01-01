@@ -601,19 +601,38 @@ export function parseSpecDirectory(specDir, { io, livePolicyOverrides = {} }) {
   };
 }
 
+/** The scenarios of one account state, from every spec file that covers it, and the always-run ones. */
 export function selectScenariosForLiveRun(spec, scenarioId) {
-  const primary = spec.scenarios.find(item => item.scenarioId === scenarioId);
+  const ofState = spec.scenarios.filter(item => item.scenarioId === scenarioId);
   const alwaysRun = listAlwaysRunScenarios(spec).filter(
     scenario => scenario.scenarioId !== scenarioId
   );
-  if (!primary) return alwaysRun;
-  return [primary, ...alwaysRun];
+  return [...ofState, ...alwaysRun];
 }
 
 export function listAlwaysRunScenarios(spec) {
   return spec.scenarios.filter(
     scenario => scenario.alwaysRun && !scenario.liveSkip
   );
+}
+
+/**
+ * Scenario ids worth choosing between — always-run ones are never a choice.
+ * Several spec files may cover one state, so each id is named once.
+ */
+export function selectableScenarioIds(spec) {
+  const ids = (spec?.scenarios ?? [])
+    .filter(scenario => !scenario.liveSkip && !scenario.alwaysRun)
+    .map(scenario => scenario.scenarioId)
+    .filter(Boolean);
+  return [...new Set(ids)];
+}
+
+/** The id of one planned check, stable across runs and across edits to its body. */
+export function checkIdentity(scenario, test) {
+  const identity = [scenario.sourceFile ?? "", scenario.scenarioId, test.checkId ?? test.title]
+    .map(value => String(value ?? ""));
+  return hashJson(identity).replace("sha256:", "chk_").slice(0, 20);
 }
 
 /** Flat checklist for Hermes browse — includes always-run scenarios regardless of plan. */
@@ -626,9 +645,7 @@ export function buildBrowseChecklist(spec) {
     .filter(scenario => !scenario.liveSkip)
     .flatMap(scenario =>
       scenario.tests.map(test => {
-        const identity = [scenario.sourceFile ?? "", scenario.scenarioId, test.checkId ?? test.title]
-          .map(value => String(value ?? ""));
-        const checkId = hashJson(identity).replace("sha256:", "chk_").slice(0, 20);
+        const checkId = checkIdentity(scenario, test);
         if (ids.has(checkId)) {
           throw new UsageError(`Duplicate check identity ${JSON.stringify(checkId)} for ${JSON.stringify(test.title)}.`, {
             hint: "Give colliding tests distinct titles/check IDs or distinct source files and scenarios.",
@@ -653,27 +670,22 @@ export function buildBrowseChecklist(spec) {
 
 /** Per-scenario counts for qa:spec console summary and tooling. */
 export function summarizeScenarioCoverage(spec, scenarioId) {
-  const scenario = spec.scenarios.find(item => item.scenarioId === scenarioId);
-  if (!scenario) {
-    return { testCount: 0, testsByPolicy: {} };
-  }
-
+  const tests = spec.scenarios
+    .filter(item => item.scenarioId === scenarioId)
+    .flatMap(scenario => scenario.tests);
   const testsByPolicy = {};
 
-  for (const test of scenario.tests) {
+  for (const test of tests) {
     testsByPolicy[test.liveRunPolicy] =
       (testsByPolicy[test.liveRunPolicy] ?? 0) + 1;
   }
 
-  return {
-    testCount: scenario.tests.length,
-    testsByPolicy,
-  };
+  return { testCount: tests.length, testsByPolicy };
 }
 
 export function formatScenarioCoverageSummary(spec, scenarioId) {
-  const scenario = spec.scenarios.find(item => item.scenarioId === scenarioId);
-  if (scenario?.liveSkip) {
+  const live = spec.scenarios.find(item => item.scenarioId === scenarioId && !item.liveSkip);
+  if (!live && spec.scenarios.some(item => item.scenarioId === scenarioId)) {
     return `${scenarioId}: skipped (@qa-live-skip)`;
   }
 

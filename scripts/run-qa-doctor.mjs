@@ -10,12 +10,16 @@
  * Usage:
  *   npx playwright-spec-for-ai-agent doctor [--page=<slug>] [--json] [--check-network]
  */
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT_ENVIRONMENT, runMain } from "./errors.mjs";
+import { AGENT_BROWSER_HINT } from "./agent-workspace.mjs";
 import { describeAdapter, resolveAdapterName, prepareAdapter } from "./ai-agent-adapter.mjs";
+import { claudeCli, resolveClaudeModel } from "./claude-runner.mjs";
+import { CODEX_SANDBOX_PROBLEMS, codexCli, probeCodexSandbox, resolveCodexModel } from "./codex-runner.mjs";
 import { buildUploadFixturesPayload } from "./qa-spec-artifacts.mjs";
 import { inspectUploadFixtures, assertUploadAdapter, preflightUploads } from "./qa-upload-preflight.mjs";
 import { resolveStagehandDependency, resolveStagehandModel, resolveStagehandRequest } from "./stagehand-runner.mjs";
@@ -40,7 +44,7 @@ import {
 } from "./page-qa-paths.mjs";
 import { parseSpecDirectory } from "./spec-annotation-reader.mjs";
 import { buildJudgeTargetUrl, redactEmail } from "./staging-qa-config.mjs";
-import { hasSessionProfile } from "./qa-browser-session.mjs";
+import { browserAddress, hasSessionProfile } from "./qa-browser-session.mjs";
 import { verifyLedger } from "./qa-run-ledger.mjs";
 import { ledgerIo, specDirIo } from "./node-io.mjs";
 import { browserbaseOptions, readBrowserbaseContext, resolveBrowserProvider, launchBrowserbaseSession } from "./browser-provider.mjs";
@@ -127,6 +131,8 @@ function locateBinary(command) {
  */
 function resolveAdapterModel(adapter) {
   if (adapter.name === "stagehand") return resolveStagehandModel();
+  if (adapter.name === "claude") return resolveClaudeModel();
+  if (adapter.name === "codex") return resolveCodexModel() ?? "Codex's own default (QA_CODEX_MODEL is not set)";
   if (typeof adapter.resolveModel === "function") {
     try {
       return adapter.resolveModel();
@@ -153,7 +159,43 @@ function describeCapabilities(capabilities) {
   ].join(" ");
 }
 
-function adapterChecks() {
+function installedCheck(name, command, hint) {
+  const located = locateBinary(command);
+  return located ? check(name, "pass", located) : check(name, "fail", `${command} not found on PATH`, hint);
+}
+
+function loginCheck(cli) {
+  const key = cli.secretEnv.find(name => process.env[name]?.trim());
+  if (key) return check("adapter login", "pass", `${key} is set`);
+  const { status } = spawnSync(cli.command, cli.loginStatusArgs, { stdio: "ignore", timeout: 20_000 });
+  return status === 0
+    ? check("adapter login", "pass", `${cli.command} is signed in`)
+    : check("adapter login", "fail", `${cli.command} is not signed in`, cli.installHint);
+}
+
+async function codexSandboxCheck() {
+  // A judge run makes the same check and refuses the same problems.
+  const problem = CODEX_SANDBOX_PROBLEMS[await probeCodexSandbox()];
+  return problem
+    ? check("codex sandbox", "fail", problem.message, problem.hint)
+    : check("codex sandbox", "pass", "the browser command runs in it, and it reaches neither the home folder nor the network");
+}
+
+/** The claude and codex adapters: the CLI, its login, and the tool it browses with. */
+async function cliAgentChecks(cli) {
+  const installed = [
+    installedCheck("adapter binary", cli.command, cli.installHint),
+    installedCheck("agent-browser", "agent-browser", AGENT_BROWSER_HINT),
+  ];
+  const [agent, browser] = installed.map(({ status }) => status === "pass");
+  return [
+    ...installed,
+    ...(agent ? [loginCheck(cli)] : []),
+    ...(agent && browser && cli === codexCli ? [await codexSandboxCheck()] : []),
+  ];
+}
+
+async function adapterChecks() {
   let adapter;
   try {
     adapter = describeAdapter();
@@ -190,6 +232,9 @@ function adapterChecks() {
           )
     );
   }
+
+  if (adapter.name === "claude") checks.push(...await cliAgentChecks(claudeCli));
+  if (adapter.name === "codex") checks.push(...await cliAgentChecks(codexCli));
 
   if (adapter.name === "exec") {
     const command = process.env.QA_AGENT_CMD?.trim();
@@ -468,7 +513,7 @@ function credentialVerdicts({ authPages, seededPages, email, password, session, 
       check(
         "credentials",
         "skip",
-        `QA_BROWSER_CDP_URL=${attachUrl} — judge attaches to your browser, no credentials needed`
+        `QA_BROWSER_CDP_URL=${browserAddress(attachUrl)} — judge attaches to your browser, no credentials needed`
       ),
     ];
   }
@@ -737,7 +782,7 @@ export async function collectDoctorReport(argv = []) {
     checks.push(await uploadCheck(page, argv, browserbase));
   }
 
-  checks.push(...adapterChecks(),
+  checks.push(...await adapterChecks(),
     ...(browserbase ? await browserbaseChecks(pages, argv, options.checkNetwork) : credentialChecks(pages)),
     await peerChecks(browserbase), slackCheck());
 

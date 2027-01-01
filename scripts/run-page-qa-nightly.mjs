@@ -26,14 +26,13 @@
  *   --target-path=       optional when targetPaths / pages.*.targetPath is set
  *   --with-slack         post Slack on fail/manual_review
  *   --review-on=         always | fail (default) | never
- *   --force-abstract     re-run abstract-ai even when the spec is unchanged
+ *   --force-abstract     update the page's spec document before judging
  *   --force-judge        judge even when staging is on an already-passed build
  *   --with-issues        file/close a GitHub issue per page that needs action
- *   --skip-abstract-ai   skip abstract-ai (use the rule-abstracted spec only)
+ *   --skip-abstract-ai   never write a spec document, even when the page has none
  *   --skip-review        alias of --review-on=never
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -42,7 +41,8 @@ import {
   listConfiguredPages,
   resolveJudgeTarget,
 } from "./hermes-qa-project-config.mjs";
-import { artifactPaths, ensureProjectConfig } from "./page-qa-paths.mjs";
+import { artifactPaths, ensureProjectConfig, resolveSpecDocPath } from "./page-qa-paths.mjs";
+import { hashSpecDoc } from "./qa-spec-doc.mjs";
 import { readArtifact } from "./artifact-schema.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 import { appendRunEvent, findLast } from "./qa-run-ledger.mjs";
@@ -53,9 +53,11 @@ import {
   EXIT_OK,
   EXIT_USAGE,
   EXIT_VERDICT_FAIL,
+  interruptedBy,
   runMain,
   UsageError,
 } from "./errors.mjs";
+import { runStageProcess } from "./stage-process.mjs";
 
 const STAGE_SCRIPTS = {
   spec: "extract-page-e2e-spec.mjs",
@@ -92,9 +94,9 @@ Options:
   --with-slack         Post to Slack on fail/manual_review
   --with-issues        File/close a GitHub issue per page that needs action
   --review-on=<mode>   always | fail (default) | never
-  --force-abstract     Re-run abstract-ai even when the spec hash is unchanged
+  --force-abstract     Update the page's spec document before judging
   --force-judge        Judge even when staging reports an already-passed build
-  --skip-abstract-ai   Reuse the existing live plan
+  --skip-abstract-ai   Never write a spec document, even when the page has none
   --skip-review        Alias of --review-on=never
   --config=<path>      Project config file
   --project-root=<dir> Project root directory
@@ -207,20 +209,19 @@ function resolveTargetPath(argv, page, { multi }) {
   });
 }
 
-function spawnStage(script, args) {
-  const result = spawnSync(process.execPath, [join(getPackageScriptsDir(), script), ...args], {
-    stdio: "inherit",
-    env: process.env,
-  });
+async function spawnStage(script, args) {
+  const result = await runStageProcess([join(getPackageScriptsDir(), script), ...args]);
+  // Ends the whole run: the pages and stages after this one were stopped too.
+  if (result.stoppedBy) throw interruptedBy(result.stoppedBy, "nightly");
   // A stage that never reported a status (spawn error, signal) is an
   // infrastructure failure, never a verdict.
   if (result.error || result.signal) return EXIT_ENVIRONMENT;
   return result.status ?? EXIT_ENVIRONMENT;
 }
 
-function runStage(ctx, page, stage, args) {
+async function runStage(ctx, page, stage, args) {
   const startedAt = ctx.now();
-  const exitCode = ctx.spawn(STAGE_SCRIPTS[stage], args);
+  const exitCode = await ctx.spawn(STAGE_SCRIPTS[stage], args);
   ctx.stages.push({
     page,
     stage,
@@ -253,14 +254,10 @@ function readSpecHash(paths) {
   return spec ? hashSpecDefinition(spec) : null;
 }
 
-/**
- * `abstract-ai` stamps the spec hash it consumed onto the live plan, so an
- * unchanged spec means last night's plan is still exactly what this run would
- * regenerate.
- */
-function liveSpecSourceHash(paths) {
-  const live = readJsonArtifact(paths.specLiveJson);
-  return typeof live?.sourceHash === "string" ? live.sourceHash : null;
+/** What the page's spec document says now, or null when the page has none. */
+function readSpecDocHash(page) {
+  const path = resolveSpecDocPath(page);
+  return existsSync(path) ? hashSpecDoc(readFileSync(path, "utf8")) : null;
 }
 
 /** First recognisable build identifier in a version endpoint's response. */
@@ -328,19 +325,19 @@ async function deployGate(page, paths, specHash, ctx) {
     entry => entry?.kind === "deploy" && entry.page === page,
     { io: ledgerIo }
   );
-  const judgedBuildId = judgment?.stagingBuildId ?? lastDeploy?.buildId ?? null;
-  const judgedSpecHash = judgment?.specHash ?? lastDeploy?.specHash ?? null;
   const unchanged = Boolean(
     specHash &&
-      buildId === judgedBuildId &&
       judgment?.status === "pass" &&
-      judgedSpecHash === specHash
+      judgment.specHash === specHash &&
+      buildId === lastDeploy?.buildId &&
+      // Somebody's own run in this folder may have judged another target.
+      judgment.runId && judgment.runId === lastDeploy.runId &&
+      // A corrected sentence asks a new question of the same build.
+      judgment.specDocHash === readSpecDocHash(page)
   );
 
-  const skip = unchanged && !ctx.options.forceJudge;
-  recordDeployEvent(paths, page, { buildId, specHash, judgeSkipped: skip });
-
-  if (!skip) return { skip: false, reason: "" };
+  if (!unchanged || ctx.options.forceJudge) return { skip: false, reason: "", deploy: { buildId, specHash } };
+  recordDeployEvent(paths, page, { buildId, specHash, runId: judgment.runId, judgeSkipped: true });
   return {
     skip: true,
     reason: `staging build ${buildId} already passed with this spec (--force-judge to re-judge)`,
@@ -368,7 +365,7 @@ async function runPage(page, ctx) {
   const pageArgs = [`--page=${page}`, ...ctx.rest];
   const codes = [];
 
-  const specExit = runStage(ctx, page, "spec", pageArgs);
+  const specExit = await runStage(ctx, page, "spec", pageArgs);
   // Nothing downstream can be trusted once the spec did not build.
   if (specExit !== 0) return specExit;
 
@@ -376,19 +373,22 @@ async function runPage(page, ctx) {
 
   if (ctx.options.skipAbstract) {
     skipStage(ctx, page, "abstract-ai", "--skip-abstract-ai");
-  } else if (
-    !ctx.options.forceAbstract &&
-    specHash &&
-    liveSpecSourceHash(paths) === specHash
-  ) {
+  } else if (!ctx.options.forceAbstract && existsSync(resolveSpecDocPath(page))) {
+    // An unattended run never rewrites what a person reviewed. When the tests
+    // moved on, `judge` stops and names them.
     skipStage(
       ctx,
       page,
       "abstract-ai",
-      `live plan reused: spec unchanged since ${specHash.slice(0, 21)}… (--force-abstract to regenerate)`
+      "judging against the page's spec document (--force-abstract to update it first)"
     );
   } else {
-    codes.push(runStage(ctx, page, "abstract-ai", pageArgs));
+    if (!existsSync(resolveSpecDocPath(page))) {
+      console.warn(
+        `[nightly] ${page} has no spec document; writing one now. Nobody has reviewed it: read and commit ${resolveSpecDocPath(page)}.`
+      );
+    }
+    codes.push(await runStage(ctx, page, "abstract-ai", pageArgs));
   }
 
   const gate = await deployGate(page, paths, specHash, ctx);
@@ -397,8 +397,14 @@ async function runPage(page, ctx) {
     skipStage(ctx, page, "review", gate.reason);
   } else {
     const judgeArgs = [`--page=${page}`, `--target-path=${targetPath}`, ...ctx.rest];
-    const judgeExit = runStage(ctx, page, "judge", judgeArgs);
+    const judgeExit = await runStage(ctx, page, "judge", judgeArgs);
     codes.push(judgeExit);
+    // Only a verdict says something about the build. Recorded before the judge
+    // ran, a build whose judge broke would count as judged the next night.
+    if (gate.deploy && (judgeExit === EXIT_OK || judgeExit === EXIT_VERDICT_FAIL)) {
+      const runId = readJsonArtifact(paths.hermesJudgmentJson, "judgment")?.runId ?? null;
+      recordDeployEvent(paths, page, { ...gate.deploy, runId, judgeSkipped: false });
+    }
 
     // Exit 1 is a verdict, not a broken run: the judge worked and the page
     // failed. Treating it as a crash skipped the review stage on exactly the
@@ -410,7 +416,7 @@ async function runPage(page, ctx) {
     } else {
       const judgment = readJsonArtifact(paths.hermesJudgmentJson, "judgment");
       if (needsReview(judgment, ctx.options.reviewOn)) {
-        codes.push(runStage(ctx, page, "review", judgeArgs));
+        codes.push(await runStage(ctx, page, "review", judgeArgs));
       } else {
         skipStage(
           ctx,
@@ -424,7 +430,7 @@ async function runPage(page, ctx) {
 
   if (ctx.options.withSlack) {
     codes.push(
-      runStage(ctx, page, "slack", [
+      await runStage(ctx, page, "slack", [
         `--page=${page}`,
         `--target-path=${targetPath}`,
         ...ctx.rest,
@@ -433,7 +439,7 @@ async function runPage(page, ctx) {
   }
 
   if (ctx.options.withIssues) {
-    codes.push(runStage(ctx, page, "issues", [`--page=${page}`, ...ctx.rest]));
+    codes.push(await runStage(ctx, page, "issues", [`--page=${page}`, ...ctx.rest]));
   }
 
   return worstExitCode(codes);
@@ -461,7 +467,7 @@ export function formatStageTable(stages) {
 
 /**
  * @param {string[]} argv
- * @param {{ spawn?: (script: string, args: string[]) => number,
+ * @param {{ spawn?: (script: string, args: string[]) => number | Promise<number>,
  *           fetch?: typeof globalThis.fetch, now?: () => number }} [overrides]
  * @returns {Promise<number>} process exit code
  */

@@ -97,24 +97,69 @@ function findObjectEnd(source, start) {
   return -1;
 }
 
+/** The OUTERMOST brace blocks of a text, in order. */
+function outermostBlocks(surface) {
+  const blocks = [];
+  for (let start = 0; start < surface.length; start += 1) {
+    if (surface[start] !== "{") continue;
+    const end = findObjectEnd(surface, start);
+    if (end === -1) continue;
+    blocks.push({ index: start, text: surface.slice(start, end + 1) });
+    start = end;
+  }
+  return blocks;
+}
+
 /**
  * Candidates from one surface, latest position first. Only OUTERMOST objects
  * are collected: an inner `{"status":429}` inside a larger envelope must never
  * outrank the envelope that contains it.
  */
 function collectCandidates(surface) {
-  const found = [];
+  const found = outermostBlocks(surface);
   for (const match of surface.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
     found.push({ index: match.index ?? 0, text: match[1] });
   }
-  for (let start = 0; start < surface.length; start += 1) {
-    if (surface[start] !== "{") continue;
-    const end = findObjectEnd(surface, start);
-    if (end === -1) continue;
-    found.push({ index: start, text: surface.slice(start, end + 1) });
-    start = end;
-  }
   return found.sort((a, b) => b.index - a.index).map(entry => entry.text);
+}
+
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The one object a text answer ends with, or null. With a second object, or
+ * with a sentence after it, nobody can tell which part is the answer.
+ */
+function closingObject(answer) {
+  const objects = outermostBlocks(answer).filter(block => isJson(block.text));
+  const [object] = objects;
+  const isLast = objects.length === 1 && /^\s*(```)?\s*$/.test(answer.slice(object.index + object.text.length));
+  return isLast ? object.text : null;
+}
+
+/**
+ * The objects a candidate may stand for: itself or what its envelope holds,
+ * and then the object an envelope's text answer ends with. A model that writes
+ * a sentence before its JSON still gave an answer.
+ */
+function* answersIn(candidate) {
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return;
+  }
+  yield unwrapAgentEnvelope(parsed);
+  if (typeof parsed?.result === "string") {
+    const answer = closingObject(parsed.result);
+    if (answer) yield* answersIn(answer);
+  }
 }
 
 function matchesRequiredKeys(parsed, keys) {
@@ -165,13 +210,7 @@ export function extractAgentJson(
   ].filter((surface, index, all) => surface && all.indexOf(surface) === index);
 
   for (const surface of surfaces) {
-    for (const candidate of collectCandidates(surface)) {
-      let parsed;
-      try {
-        parsed = unwrapAgentEnvelope(JSON.parse(candidate));
-      } catch {
-        continue;
-      }
+    for (const parsed of collectCandidates(surface).flatMap(candidate => [...answersIn(candidate)])) {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         continue;
       }
@@ -258,6 +297,15 @@ export function writeAgentQueryArtifact(paths, query, secrets = []) {
   return queryPath;
 }
 
+const REASON_CHARS = 1000;
+
+/** The end of what a failed CLI printed. Codex repeats the whole prompt first, and the reason comes last. */
+function lastLines(text) {
+  if (text.length <= REASON_CHARS) return text;
+  const end = text.trimEnd().slice(-REASON_CHARS);
+  return `…\n${end.slice(end.indexOf("\n") + 1)}`;
+}
+
 /**
  * Post-spawn handling shared by every CLI-backed adapter.
  *
@@ -278,6 +326,7 @@ export function finalizeAgentRun(
     validate = null,
     timeoutMs = null,
     timeoutHint = "",
+    installHint = "",
     /** Called with the redacted output before exit-status handling. */
     inspect = null,
   } = {}
@@ -309,7 +358,7 @@ export function finalizeAgentRun(
     if (result.error.code === "ENOENT") {
       throw new EnvironmentError(
         `${adapterLabel} command not found: ${command}.${where}`,
-        { cause: result.error }
+        { hint: installHint, cause: result.error }
       );
     }
     throw new EnvironmentError(
@@ -322,7 +371,7 @@ export function finalizeAgentRun(
 
   if (result.status !== 0) {
     throw new EnvironmentError(
-      `${adapterLabel} failed (exit ${result.status}): ${redactSensitiveText(stderr || stdout || "no output", secrets)}${where}`
+      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(stderr || stdout || "no output", secrets))}${where}`
     );
   }
 

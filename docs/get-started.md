@@ -9,7 +9,8 @@ When you finish you will have:
 
 - a `playwright-spec-for-ai-agent.config.mjs` pointing at your specs and your staging origin;
 - one spec file carrying `@qa-scenario` and `@qa-live-policy` annotations;
-- an output directory holding the plan, the judgment, and the evidence for one page;
+- a spec document next to that file, saying in plain sentences what QA checks;
+- an output directory holding the judgment and the evidence for one page;
 - a verdict on screen: `pass`, `fail`, `manual_review`, or `skip`.
 
 ## Prerequisites
@@ -17,8 +18,10 @@ When you finish you will have:
 - Node.js 20 or newer (`node --version`).
 - A repository with Playwright specs in `*.spec.ts` files.
 - A staging deploy of that app, reachable from your machine.
-- For part 2 only: an agent backend on `PATH`. The default is `hermes-agent`; see
-  [reference/adapters.md](./reference/adapters.md) for the alternatives.
+- For part 2 only: an agent backend. This tutorial uses Claude Code; you need the
+  `claude` CLI, signed in, and `npm install -g agent-browser`. On macOS, Codex works the
+  same way with `QA_AI_ADAPTER=codex`. The default is `hermes-agent`; see
+  [reference/adapters.md](./reference/adapters.md) for all of them.
 
 Part 1 needs none of the above except Node.
 
@@ -42,15 +45,19 @@ Adapter: fixture (offline; no model, no credentials, no network)
 
 --- spec ---
 Demo QA spec written: <out>/__QA__/demo-qa-spec.json
-  Live QA tests in JSON: 3 included, 1 excluded (4 parsed total)
-  - ACTIVE: 3 test(s), playwright: 2 expectation(s), executable-interaction: 1
+  Live QA tests in JSON: 3 included, 1 excluded (4 read total)
+  - ACTIVE: 3 test(s), executable-interaction: 1, executable-readonly: 2
 
 --- abstract-ai ---
-Live plan (GWT): <out>/__QA__/demo-qa-spec-live.md
-Coverage: 3/3 planned tests addressed
+Spec document: <out>/e2e/demo.qa-spec.md
+  Blocks: 3 written, 0 kept as edited, 0 removed, 3 total
+  Coverage: 3/3 requested blocks came back
 
 --- judge ---
 Preflight http://127.0.0.1:64234/dashboard -> HTTP 200
+Check 1/3: shows the plan name in the header
+Check 2/3: shows an account health score
+Check 3/3: opens the plan details panel
 Hermes demo QA judgment (browse): manual_review [HARNESS_DEFECT] — 3/3 planned
 checks addressed (run run-ded21971)
 
@@ -69,25 +76,29 @@ Three facts to take from this run:
   every rubric criterion `concern` because it read nothing. The `demo` command
   itself still exits 0.
 
-Read the plan the second stage wrote:
+Read the spec document the second stage wrote:
 
 ```bash
-cat <out>/__QA__/demo-qa-spec-live.md
+cat <out>/e2e/demo.qa-spec.md
 ```
 
-Each annotated test became one Given/When/Then block:
+Each annotated test became one Given/When/Then/Never block (its comment line is
+left out here):
 
 ```markdown
 ### ACTIVE — shows an account health score
+Policy: readonly · Source: demo.spec.ts
+
 Given: the demo dashboard is open and the account health widget is present
 When: the widget has finished loading and its value is read
 Then: a numeric health score is shown together with its meter
 Never: the score area stays empty, shows a spinner, or renders an error after load; mutations: 0
 ```
 
-That document — not your spec file — is what the judge is handed. Everything after
-this point is about producing one of these for your own page and having an agent
-answer it against live staging.
+That document — not your test code — is what the judge is handed, one block at a
+time: each test is judged in an AI session of its own. Everything after this point
+is about producing one of these for your own page and having an agent answer it
+against live staging.
 
 ## Part 2 — judge one of your own pages
 
@@ -169,7 +180,10 @@ one exception: a trailing `// note` after its value is tolerated.
 
 ### 4. Check the setup before spending a model call
 
+Choose the agent for this shell, then check:
+
 ```bash
+export QA_AI_ADAPTER=claude
 npx playwright-spec-for-ai-agent doctor
 ```
 
@@ -180,22 +194,23 @@ required check passes and 3 otherwise. Run against the config above, it prints:
 ```text
 playwright-spec-for-ai-agent doctor
 
-  PASS  config                  playwright-spec-for-ai-agent.config.mjs
-  PASS  pricing · spec dir      e2e/pricing — 1 annotated, 0 @qa-live-skip, 1 runnable
-  PASS  pricing · target        https://staging.acme.dev/pricing
-  SKIP  pricing · last verdict  not judged yet
-  PASS  adapter                 hermes (auth=cdp-attach maxTurns=true video=true blocksEventLoop=true)
-  PASS  adapter binary          /Users/you/.hermes/hermes-agent/venv/bin/python
-  PASS  adapter model           gpt-5.4-mini
-  FAIL  adapter provider        openai-codex configured but OPENAI-CODEX_API_KEY is unset — hermes-agent will refuse to start
-                                 → Export OPENAI-CODEX_API_KEY, put it in ~/.hermes/.env, or switch provider with `hermes model`.
-  SKIP  session profile         none — judge would need credentials in the prompt
-                                 → Run `npx playwright-spec-for-ai-agent login` to create one.
-  SKIP  credentials             no configured page requires login
-  PASS  @playwright/test        importable
-  SKIP  SLACK_WEBHOOK_URL       unset — `slack` would refuse to post
+  PASS  config                     playwright-spec-for-ai-agent.config.mjs
+  PASS  pricing · spec dir         e2e/pricing — 1 annotated, 0 @qa-live-skip, 1 runnable
+  PASS  pricing · target           https://staging.acme.dev/pricing
+  SKIP  pricing · last verdict     not judged yet
+  SKIP  pricing · upload fixtures  No upload fixtures declared.
+  PASS  adapter                    claude (auth=cdp-attach maxTurns=false video=true blocksEventLoop=false)
+  PASS  adapter binary             /opt/homebrew/bin/claude
+  PASS  agent-browser              /opt/homebrew/bin/agent-browser
+  PASS  adapter login              claude is signed in
+  PASS  adapter model              sonnet
+  SKIP  session profile            none — judge would need credentials in the prompt
+                                    → Run `npx playwright-spec-for-ai-agent login` to create one.
+  SKIP  credentials                no configured page requires login
+  PASS  @playwright/test           importable
+  SKIP  SLACK_WEBHOOK_URL          unset — `slack` would refuse to post
 
-1 failed, 0 warning, 7 passed, 4 skipped.
+0 failed, 0 warning, 9 passed, 5 skipped.
 ```
 
 Fix every `FAIL` before continuing; each one prints a `→` hint naming the command
@@ -203,21 +218,25 @@ that resolves it. The `SKIP` rows above are expected on a first run against a pa
 with `authRequired: false` — nothing has been judged yet, no session is needed, and
 Slack is not configured.
 
-### 5. Parse the annotations
+### 5. Write the spec document
 
 ```bash
-npx playwright-spec-for-ai-agent spec --page=pricing
+npx playwright-spec-for-ai-agent spec-doc --page=pricing
 ```
 
-This writes the spec artifact and prints how many tests it kept:
+This reads your tests, and an agent drafts one Given/When/Then/Never block for each:
 
 ```text
 Pricing QA spec written: …/qa-output/pricing/pricing-qa-spec.json
   Live QA tests in JSON: 1 included, 0 excluded (1 read total)
   Excluded tests recorded in artifact: 0
-  Spec sources hash: sha256:c63c98043372b3d558485faa0f3cc7ae9d244112dbb1d6506f472b8d525b5f38
-  (run abstract-ai --page=pricing for qa-spec-live.json + .md)
-  - ACTIVE: 1 test(s)
+  Spec sources hash: sha256:d8cec480f63a8e01713c3bc0798b6db4da71dcbfce3cdb20e3c3b5c0b530950b
+  (run spec-doc --page=pricing to update the spec document)
+  - ACTIVE: 1 test(s), executable-readonly: 1
+Spec document: …/e2e/pricing/pricing.qa-spec.md
+Blocks: 1 written, 0 kept as edited, 0 removed, 1 total
+Coverage: 1/1 requested blocks came back
+Review the document and commit it: `judge` judges against it.
 ```
 
 An `excluded` count above zero is normal — it is your `blocked-*` policies doing
@@ -226,35 +245,33 @@ their job, and each excluded test is listed with its reason. A
 and was left out rather than assumed to pass; look at that test's shape before
 trusting the coverage number.
 
-The spec sources hash is stamped onto every later artifact. It is what makes `judge`
-refuse a plan built from a spec revision that no longer exists.
+To see the prompt and its size before spending a model call, pass `--dry-run`.
 
-### 6. Turn the spec into a live plan
+### 6. Review the document and commit it
+
+Open `e2e/pricing/pricing.qa-spec.md`:
+
+```markdown
+### ACTIVE — shows the three plan tiers
+Policy: readonly · Source: pricing.spec.ts
+
+Given: The user is on the Pricing page, freshly loaded.
+When: In read-only mode, the user looks over the plan area of the page without clicking any purchase, subscribe or save control.
+Then: Exactly three plan tiers are visible, each shown as a distinct plan. mutations: 0
+Never: The plan area shows fewer or more than three plan tiers, stays empty, or displays an error state, or any write request (POST/PUT/PATCH/DELETE) is made.
+```
+
+This is the step that needs you. The agent wrote the block from the test's title,
+with the code as a reference, and it can miss what you meant. Correct the sentences
+where they are wrong, for example when a value from a mock ended up in them, and
+commit the file:
 
 ```bash
-npx playwright-spec-for-ai-agent abstract-ai --page=pricing
+git add e2e/pricing/pricing.qa-spec.md && git commit -m "Add the pricing QA spec"
 ```
 
-An agent rewrites each parsed test as Given/When/Then, replacing CI-only literals
-(mocked API values, seeded fixtures) with the intent behind them, because those
-cannot be replayed against a live deploy. Open the result and read it — this is the
-one artifact worth reviewing by hand before every judge run:
-
-```bash
-cat qa-output/pricing/pricing-qa-spec-live.md
-```
-
-The command prints `Coverage: N/N planned tests addressed`. Anything less than full
-coverage means the plan dropped a test, and the judge will floor the verdict at
-`manual_review` later for the same reason.
-
-To see the prompt and its size before spending a model call, pass `--dry-run`. It
-writes `pricing-hermes-abstract-query.txt` and stops:
-
-```text
-Dry run — query written: …/qa-output/pricing/pricing-hermes-abstract-query.txt
-Query size: ~607 tokens (est.)
-```
+When a test changes later, run `spec-doc` again. It rewrites only the blocks of
+changed tests, and it does not overwrite a block you edited without asking.
 
 ### 7. Judge the live page
 
@@ -262,10 +279,9 @@ Query size: ~607 tokens (est.)
 npx playwright-spec-for-ai-agent judge --page=pricing
 ```
 
-The agent opens `https://staging.acme.dev/pricing`, works through the plan, and
-reports one check per planned block. The harness then scores that report — it can
-lower the agent's verdict but never raise it. One summary line comes back, in this
-shape:
+For each block, a new agent session opens `https://staging.acme.dev/pricing` and
+reports one check. The harness then scores those reports — it can lower the agent's
+verdict but never raise it. One summary line comes back, in this shape:
 
 ```text
 Hermes pricing QA judgment (browse): pass [NONE] — 1/1 planned checks addressed (run run-4f2a91c0)
@@ -296,12 +312,12 @@ Page QA — demo
 
   Verdict: MANUAL_REVIEW (HARNESS_DEFECT)
   Summary: Fixture adapter output — nothing was browsed or verified. Not a real verdict.
-  Action:  Set QA_AI_ADAPTER to a real backend (hermes, aside, exec) before trusting a verdict.
+  Action:  Set QA_AI_ADAPTER to a real backend (claude, codex, hermes, aside, exec) before trusting a verdict.
 
   Run:       run-ded21971  2026-08-28T02:28:28.842Z
   Agent:     fixture, 0s
   Target:    http://127.0.0.1:64234/dashboard
-  Plan:      spec-live.md
+  Plan:      demo.qa-spec.md
   Spec hash: current (sha256:95ae1c48…)
 
 Checks:
@@ -324,7 +340,7 @@ for a script.
 You have a working setup when all four hold:
 
 1. `doctor` exits 0.
-2. `qa-output/pricing/` contains `pricing-qa-spec-live.md` and `pricing-hermes-judgment.json`.
+2. `e2e/pricing/pricing.qa-spec.md` is committed, and `qa-output/pricing/` contains `pricing-hermes-judgment.json`.
 3. `show --page=pricing` prints a verdict and a per-check table with no missing rows.
 4. `judge` exits 0 on a `pass`, and 1 on a `fail`.
 
@@ -344,7 +360,7 @@ adapter returned output the harness cannot use. The full table is in
 | ------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
 | `spec` finds nothing                                          | No file in the resolved `specDir` carries a `@qa-scenario` line.         | Check the resolved path in `doctor`'s `spec dir` row, then add the annotation. |
 | `Missing // @qa-live-policy on test "…"`                      | A parsed test has no policy, on itself or an enclosing `describe`.       | Add one. See [reference/annotations.md](./reference/annotations.md).       |
-| `judge` refuses the plan as stale                             | The spec changed after `abstract-ai` ran; the stamped hashes disagree.   | Re-run `spec` and `abstract-ai`, then judge.                               |
+| `judge` says the spec document does not match the tests       | A test was added, changed, or removed since the document was written.     | Run `spec-doc`, review the change, then judge.                             |
 | Every check comes back `manual_review`                        | The agent passed without citing evidence, or coverage was incomplete.    | Read [explanation/how-verdicts-are-decided.md](./explanation/how-verdicts-are-decided.md). |
 | The verdict is a `pass` you do not believe                    | One run is a sample, not proof.                                          | Re-run, or use `review --samples=`.                                        |
 

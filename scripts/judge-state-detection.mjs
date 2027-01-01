@@ -146,14 +146,6 @@ export function reconcileState(detection, expected) {
   };
 }
 
-/** Scenario ids worth choosing between — always-run ones are never a choice. */
-export function selectableScenarioIds(spec) {
-  return (spec?.scenarios ?? [])
-    .filter(scenario => !scenario.liveSkip && !scenario.alwaysRun)
-    .map(scenario => scenario.scenarioId)
-    .filter(Boolean);
-}
-
 /** One line per state so the detector knows what distinguishes them. */
 export function scenarioHints(spec) {
   const hints = {};
@@ -162,44 +154,6 @@ export function scenarioHints(spec) {
     if (scenario.label) hints[scenario.scenarioId] = String(scenario.label);
   }
   return hints;
-}
-
-/**
- * Narrow a written live plan to the scenarios the run will actually judge.
- *
- * Scoping the spec object is not enough: when `spec-live.md` exists the judge
- * document uses that markdown verbatim, so a scoped run still handed the agent
- * every state's blocks — 39 where 19 were planned, and the agent dutifully
- * reported on all of them.
- *
- * Plan headings are `### <scenarioId> — <title>`. A plan whose headings carry no
- * recognisable scenario id is left whole: sending a shorter plan than the run
- * needs is worse than sending a longer one.
- */
-export function scopePlanMarkdown(markdown, scenarioIds = []) {
-  const text = typeof markdown === "string" ? markdown : "";
-  if (!text.trim() || scenarioIds.length === 0) return markdown;
-
-  const lines = text.split("\n");
-  const firstHeading = lines.findIndex(line => /^###\s/.test(line));
-  if (firstHeading === -1) return markdown;
-
-  const preamble = lines.slice(0, firstHeading);
-  const kept = [];
-  let keeping = false;
-  let matched = 0;
-
-  for (const line of lines.slice(firstHeading)) {
-    const heading = /^###\s+(.+?)\s*$/.exec(line);
-    if (heading) {
-      keeping = scenarioIds.some(id => heading[1].startsWith(id));
-      if (keeping) matched += 1;
-    }
-    if (keeping) kept.push(line);
-  }
-
-  if (matched === 0) return markdown;
-  return [...preamble, ...kept].join("\n");
 }
 
 export function parseStateOverride(argv = []) {

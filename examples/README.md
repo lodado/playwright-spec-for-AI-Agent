@@ -53,13 +53,15 @@ src/page/{page}/__QA__/                 ← everything a run writes
 Override both in `playwright-spec-for-ai-agent.config.*`, per page under
 `pages.{page}`, or per run with `--spec-dir=` / `--output-dir=`.
 
+Next to the tests, `spec-doc` writes `{page}.qa-spec.md`: the page's spec
+document, one Given/When/Then/Never block per test. Review and commit it; `judge`
+judges against it.
+
 Inside the output directory, with `{slug}` being the page id (`/` → `-`):
 
 ```text
 {slug}-qa-spec.json                     spec
-{slug}-qa-spec-abstracted.json          spec
-{slug}-qa-spec-live.json                abstract-ai
-{slug}-qa-spec-live.md                  abstract-ai   ← the Given/When/Then plan
+{slug}-qa-spec-live.json / .md          abstract-ai   ← a copy of the spec document
 {slug}-qa-abstract-audit.json           abstract-ai
 {slug}-qa-judge-plan.md                 judge
 {slug}-hermes-judgment.json / .md       judge         ← the verdict
@@ -74,15 +76,12 @@ evidence/                               judge runner  ← trace, HAR, screenshot
 videos/                                 judge runner, with QA_RECORD_VIDEO=1
 ```
 
-Plus one `*-query.txt` and one `*-raw-output.txt` per agent stage, with secrets
+Plus one `*-query.txt` and one `*-raw-output.txt` per AI session, with secrets
 redacted. Field-by-field reference:
 [../docs/reference/artifacts.md](../docs/reference/artifacts.md).
 
-`{slug}-qa-spec-live.md` is created only by `abstract-ai`; `spec` alone does not
-write it.
-
 ```bash
-npx playwright-spec-for-ai-agent spec        --page=dashboard
-npx playwright-spec-for-ai-agent abstract-ai --page=dashboard
-npx playwright-spec-for-ai-agent show        --page=dashboard --evidence
+npx playwright-spec-for-ai-agent spec-doc --page=dashboard
+npx playwright-spec-for-ai-agent judge    --page=dashboard
+npx playwright-spec-for-ai-agent show     --page=dashboard --evidence
 ```
