@@ -133,11 +133,39 @@ function withoutPasswords(snapshot, passwords) {
 }
 
 /** What a page shows. A page can change while it is read, so its password fields are read on both sides. */
-async function readAriaSnapshot(page) {
+async function readAriaOnce(page) {
   const readPasswords = () => page.locator("input[type=password]").evaluateAll(fields => fields.map(field => field.value));
   const before = await readPasswords();
   const snapshot = await page.locator("body").ariaSnapshot();
   return withoutLinkParameters(withoutPasswords(snapshot, [...before, ...(await readPasswords())]));
+}
+
+/** As long as Playwright waits for a screenshot, and for a snapshot. */
+const ANSWER_LIMIT_MS = 30_000;
+
+/**
+ * What a page shows, also when it moves on to another address meanwhile. Playwright
+ * starts a snapshot again then and gives up on a page that does not answer, but it does
+ * neither when it reads fields.
+ */
+async function readAriaSnapshot(page) {
+  let timer;
+  let isLate = false;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      isLate = true;
+      reject(new Error(`the page did not answer within ${ANSWER_LIMIT_MS / 1000} seconds`));
+    }, ANSWER_LIMIT_MS);
+  });
+  const read = () => readAriaOnce(page).catch(error => {
+    if (isLate || !/context was destroyed/.test(describe(error))) throw error;
+    return read();
+  });
+  try {
+    return await Promise.race([read(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A page of a HAR. Its title can name the person who is signed in. */

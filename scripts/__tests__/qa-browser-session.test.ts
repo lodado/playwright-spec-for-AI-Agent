@@ -837,3 +837,53 @@ describe("aria snapshot sanitizing", () => {
     expect(captured.violations[0].kind).toBe("suspicious-aria");
   });
 });
+
+describe("an ARIA capture of a page that does not hold still", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const MOVED_ON = "locator.evaluateAll: Execution context was destroyed, most likely because of a navigation";
+  const CLOSED = "locator.evaluateAll: Target page, context or browser has been closed";
+
+  /** The page shows "hunter2", and `readPasswords` tells each time what its password fields hold. */
+  async function captureWhile(readPasswords: () => Promise<string[]>) {
+    const page = { ...fakePage({}), locator: () => ({ ariaSnapshot: async () => '- textbox "Key": hunter2', evaluateAll: readPasswords }) };
+    const { screenshots, ariaSnapshots, violations } = await captureSettledEvidence({ pages: () => [page] }, join(makeRoot(), "evidence"), "step1");
+    return { screenshots: screenshots.length, texts: ariaSnapshots.map(path => readFileSync(path, "utf8")), violations };
+  }
+
+  it.each([
+    ["does not answer", () => new Promise<string[]>(() => {}), 1],
+    ["moves on every second", () => new Promise<string[]>((_, reject) => { setTimeout(() => reject(new Error(MOVED_ON)), 1_000); }), 30],
+  ])("to be given up after 30 seconds, and nothing else of the capture, when the page %s", async (_case, read, times) => {
+    vi.useFakeTimers();
+    const readPasswords = vi.fn(read);
+    const capturing = captureWhile(readPasswords);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(await capturing).toEqual({
+      screenshots: 1, texts: [], violations: [{ kind: "capture-failed", detail: "step1-1 aria: the page did not answer within 30 seconds" }],
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readPasswords).toHaveBeenCalledTimes(times);
+  });
+
+  it("to be taken of the next address, when the page moves on while it is read", async () => {
+    const captured = await captureWhile(vi.fn().mockRejectedValueOnce(new Error(MOVED_ON)).mockResolvedValue([]));
+
+    expect(captured).toEqual({ screenshots: 1, texts: ['- textbox "Key": hunter2'], violations: [] });
+  });
+
+  it("to be a failed capture at once, when the page is closed while it is read", async () => {
+    const readPasswords = vi.fn().mockRejectedValue(new Error(CLOSED));
+
+    expect(await captureWhile(readPasswords)).toEqual({ screenshots: 1, texts: [], violations: [{ kind: "capture-failed", detail: `step1-1 aria: ${CLOSED}` }] });
+    expect(readPasswords).toHaveBeenCalledTimes(1);
+  });
+
+  it("to be without a password that somebody typed while the page was read", async () => {
+    const captured = await captureWhile(vi.fn().mockResolvedValueOnce([]).mockResolvedValue(["hunter2"]));
+
+    expect(captured.texts).toEqual(['- textbox "Key": [redacted]']);
+  });
+});
