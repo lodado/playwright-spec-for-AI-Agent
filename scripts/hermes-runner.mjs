@@ -321,7 +321,8 @@ export function buildHermesAgentArgs(
   const { model, baseUrl } = readHermesModelConfig();
   if (!model) {
     throw new EnvironmentError(
-      "Hermes model is not configured. Set model.default in ~/.hermes/config.yaml or export HERMES_INFERENCE_MODEL."
+      "Hermes model is not configured. Set model.default in ~/.hermes/config.yaml or export HERMES_INFERENCE_MODEL.",
+      { lasting: true }
     );
   }
 

@@ -331,6 +331,19 @@ describe("exec adapter", () => {
   });
 });
 
+describe("an adapter that lacks what only a person can set", () => {
+  it.each([
+    ["exec", "needs QA_AGENT_CMD", runExecAgent],
+    ["hermes", "Hermes model is not configured", runHermes],
+  ])("to be one refusal without a second attempt: %s", (_adapter, message, run) => {
+    vi.stubEnv("QA_AGENT_CMD", "");
+    vi.stubEnv("HERMES_INFERENCE_MODEL", "");
+    vi.stubEnv("HOME", dir);
+
+    expect(() => run("q", 5, {})).toThrow(expect.objectContaining({ exitCode: 3, message: expect.stringContaining(message), lasting: true }));
+  });
+});
+
 describe("fixture adapter", () => {
   it("serves a stage-shaped payload per pipeline stage, offline", () => {
     const judge = runFixture("q", 5, { requiredKeys: ["status"] });

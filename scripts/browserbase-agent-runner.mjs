@@ -17,7 +17,7 @@ function redact(value, secrets) {
 function restoreError(value, secrets) {
   const types = { QaError, UsageError, EnvironmentError, AgentOutputError };
   const Type = Object.hasOwn(types, value?.name) ? types[value.name] : Error;
-  const options = { hint: redact(value?.hint, secrets) };
+  const options = { hint: redact(value?.hint, secrets), lasting: value?.lasting === true };
   if (Number.isInteger(value?.exitCode)) options.exitCode = value.exitCode;
   const error = new Type(redact(value?.message ?? "Browserbase agent process failed.", secrets), options);
   if (value?.stack) error.stack = redact(value.stack, secrets);

@@ -180,8 +180,10 @@ export const codexCli = {
 export async function runCodex(query, _maxTurns, options) {
   if (options?.mode === "browse") {
     // What is not installed is reported by the run itself.
-    const problem = CODEX_SANDBOX_PROBLEMS[await probeCodexSandbox()];
-    if (problem) throw new EnvironmentError(`${problem.message}.`, { hint: problem.hint });
+    const found = await probeCodexSandbox();
+    const problem = CODEX_SANDBOX_PROBLEMS[found];
+    // A check that only took too long is "unknown" as well, and worth another attempt.
+    if (problem) throw new EnvironmentError(`${problem.message}.`, { hint: problem.hint, lasting: found !== "unknown" });
   }
   return runCliAgent(codexCli, query, options);
 }

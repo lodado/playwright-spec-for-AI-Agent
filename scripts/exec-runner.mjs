@@ -39,6 +39,7 @@ export function resolveExecInvocation() {
       "QA_AI_ADAPTER=exec needs QA_AGENT_CMD (the agent CLI to run).",
       {
         hint: 'Example: QA_AGENT_CMD="claude -p --output-format json" or QA_AGENT_CMD="codex exec --json". The prompt is piped on stdin.',
+        lasting: true,
       }
     );
   }

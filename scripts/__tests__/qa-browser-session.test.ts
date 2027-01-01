@@ -11,13 +11,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertPrivateProfileDir,
   connectExistingBrowser,
   ensurePrivateProfileDir,
   findFreePort,
   hasSessionProfile,
+  importChromium,
   launchAuthenticatedBrowser,
   runOperatorLogin,
   sessionProfilePath,
@@ -190,12 +191,24 @@ describe("qa browser session profile", () => {
     expect(() => assertPrivateProfileDir(root)).not.toThrow();
   });
 
-  it("rejects a group- or world-readable profile", () => {
+  it("rejects a missing profile, and a group- or world-readable one, for a person to mend", () => {
+    const refusal = (message: string) => expect.objectContaining({ message: expect.stringContaining(message), lasting: true });
     const root = makeRoot();
+    expect(() => assertPrivateProfileDir(root)).toThrow(refusal("No QA browser profile"));
+
     ensurePrivateProfileDir(root);
     chmodSync(sessionProfilePath(root), 0o755);
 
-    expect(() => assertPrivateProfileDir(root)).toThrow(/owner-only/);
+    expect(() => assertPrivateProfileDir(root)).toThrow(refusal("owner-only"));
+  });
+
+  it("says that Playwright is missing, and asks for no second attempt", async () => {
+    vi.doMock("@playwright/test", () => { throw new Error("Cannot find package '@playwright/test'"); });
+    try {
+      await expect(importChromium()).rejects.toMatchObject({ exitCode: 3, lasting: true, message: expect.stringContaining("npm i -D @playwright/test") });
+    } finally {
+      vi.doUnmock("@playwright/test");
+    }
   });
 
   it("finds a free loopback port", async () => {

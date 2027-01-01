@@ -27,11 +27,11 @@ function positiveInteger(name, fallback) {
 
 export function resolveStagehandRequest(query, maxTurns, { mode = "browse" } = {}) {
   const model = resolveStagehandModel();
-  if (!model) throw new EnvironmentError("Set QA_STAGEHAND_MODEL to an explicit provider/model (for example openai/gpt-4.1-mini). Model API usage is billed separately.");
+  if (!model) throw new EnvironmentError("Set QA_STAGEHAND_MODEL to an explicit provider/model (for example openai/gpt-4.1-mini). Model API usage is billed separately.", { lasting: true });
   if (!model.includes("/")) throw new UsageError("QA_STAGEHAND_MODEL must include a provider, for example openai/gpt-4.1-mini.");
   if (!["browse", "text-only"].includes(mode)) throw new UsageError(`Unsupported Stagehand mode: ${mode}`);
   const cdpUrl = mode === "browse" ? process.env.BROWSER_CDP_URL?.trim() : undefined;
-  if (mode === "browse" && !cdpUrl) throw new EnvironmentError("Stagehand requires a runner-provided BROWSER_CDP_URL. Run login first, configure storageState, or pass --cdp-url to judge.");
+  if (mode === "browse" && !cdpUrl) throw new EnvironmentError("Stagehand requires a runner-provided BROWSER_CDP_URL. Run login first, configure storageState, or pass --cdp-url to judge.", { lasting: true });
   const configuredSteps = positiveInteger("QA_STAGEHAND_MAX_STEPS", 20);
   const maxSteps = Number.isSafeInteger(maxTurns) && maxTurns > 0 ? Math.min(configuredSteps, maxTurns) : configuredSteps;
   return { query, model, mode, cdpUrl, maxSteps, timeoutMs: positiveInteger("QA_STAGEHAND_TIMEOUT_MS", 120000) };
@@ -46,7 +46,7 @@ export function resolveStagehandDependency() {
       if (error.code !== "MODULE_NOT_FOUND") throw error;
     }
   }
-  if (!entry) throw new EnvironmentError("Stagehand is optional and is not installed.", { hint: "Install @browserbasehq/stagehand@3.7.3 in your project." });
+  if (!entry) throw new EnvironmentError("Stagehand is optional and is not installed.", { hint: "Install @browserbasehq/stagehand@3.7.3 in your project.", lasting: true });
   let dir = dirname(entry), manifest;
   while (dir !== dirname(dir)) {
     try {
@@ -55,10 +55,10 @@ export function resolveStagehandDependency() {
     } catch { /* Walk from the exported entry to its package manifest. */ }
     dir = dirname(dir);
   }
-  if (manifest?.version !== "3.7.3") throw new EnvironmentError(`Stagehand adapter requires @browserbasehq/stagehand@3.7.3; found ${manifest?.version ?? "unknown"}. v4 has a different API.`);
+  if (manifest?.version !== "3.7.3") throw new EnvironmentError(`Stagehand adapter requires @browserbasehq/stagehand@3.7.3; found ${manifest?.version ?? "unknown"}. v4 has a different API.`, { lasting: true });
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (!((major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22)) {
-    throw new EnvironmentError("Stagehand 3.7.3 requires Node ^20.19.0 or >=22.12.0.");
+    throw new EnvironmentError("Stagehand 3.7.3 requires Node ^20.19.0 or >=22.12.0.", { lasting: true });
   }
   return entry;
 }

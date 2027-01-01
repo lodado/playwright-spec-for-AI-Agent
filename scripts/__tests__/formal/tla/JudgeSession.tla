@@ -143,7 +143,8 @@ OpenBrowser ==
   /\ UNCHANGED <<setup, stage, used, server, folder, daemon, cli, result, killed, claim, shots, fresh, chosen, unproven, verdicts, signal, stopped, late, wrote, outcome>>
 
 (* A stopped run reports the stop whatever failed: the catch of runAgentInBrowser. A "defect" is
-   an error that is nobody's environment and is never retried. *)
+   an error that is never retried: a bug, or something that only a person can mend, such as a
+   program that is not installed (errors.mjs, lasting). *)
 Failure == IF stopped THEN {"interrupted"} ELSE {"environment", "defect"}
 
 LaunchFails ==
@@ -182,6 +183,12 @@ OpenWorkspace ==
        ELSE result' = result /\ pc' = "attach" /\ folder' = TRUE
   /\ UNCHANGED <<setup, stage, used, browsers, server, daemon, cli, killed, claim, shots, fresh, chosen, unproven, verdicts, signal, stopped, late, wrote, outcome>>
 
+(* The temp folder's path is too long for a socket, or the disk is full. *)
+WorkspaceFails ==
+  /\ Running /\ pc = "space" /\ ~stopped
+  /\ result' \in Failure /\ pc' = "unserve"
+  /\ UNCHANGED <<setup, stage, used, browsers, server, folder, daemon, cli, killed, claim, shots, fresh, chosen, unproven, verdicts, signal, stopped, late, wrote, outcome>>
+
 (* agent-workspace.mjs attachBrowser, then cli-agent-runner.mjs starts the CLI. *)
 StartAgent ==
   /\ Running /\ pc = "attach"
@@ -191,11 +198,11 @@ StartAgent ==
   /\ pc' = "run"
   /\ UNCHANGED <<setup, stage, used, browsers, server, folder, result, killed, claim, shots, fresh, chosen, unproven, verdicts, signal, stopped, wrote, outcome>>
 
-(* The daemon may already run when the attempt to attach fails. *)
+(* The daemon may already run when the attempt to attach fails, or when there is no CLI to start. *)
 AttachFails ==
   /\ Running /\ pc = "attach"
   /\ daemon' \in BOOLEAN
-  /\ result' = "environment" /\ killed' = TRUE /\ pc' = "unspace"
+  /\ result' \in {"environment", "defect"} /\ killed' = TRUE /\ pc' = "unspace"
   /\ UNCHANGED <<setup, stage, used, browsers, server, folder, cli, claim, shots, fresh, chosen, unproven, verdicts, signal, stopped, late, wrote, outcome>>
 
 (* ---- What the agent may do while it runs ---- *)
@@ -338,7 +345,7 @@ Terminated == ~Running /\ UNCHANGED vars
 
 RunnerStep ==
   \/ Begin \/ RefuseToOpen \/ OpenBrowser \/ LaunchFails \/ Prepare \/ PrepareFails \/ StartServer \/ OpenWorkspace
-  \/ StartAgent \/ AttachFails \/ CloseWorkspace \/ StopServer \/ CloseBrowser \/ Next_
+  \/ WorkspaceFails \/ StartAgent \/ AttachFails \/ CloseWorkspace \/ StopServer \/ CloseBrowser \/ Next_
 CliEnd == Answers \/ AnswersBadly \/ Crashes \/ TimesOut
 AgentActs == Checkpoint \/ TryToWrite
 

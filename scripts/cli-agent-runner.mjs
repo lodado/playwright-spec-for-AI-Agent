@@ -155,6 +155,7 @@ function requireRunnerBrowser(cdpUrl, label) {
   if (cdpUrl) return cdpUrl;
   throw new EnvironmentError(`The ${label} adapter works only in the runner's browser, and this run has none.`, {
     hint: "Drop --credentials-in-prompt, and sign in once with the `login` command when the page needs a login.",
+    lasting: true,
   });
 }
 

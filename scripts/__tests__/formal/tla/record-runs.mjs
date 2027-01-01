@@ -48,6 +48,8 @@ const RUNS = [
   { name: "a survey whose answers are not JSON", ...BY_PLAN, ending: "not json", ...FAILED, agents: 2, exitCode: 4 },
   { name: "a CLI that crashes", ...ONE_TEST, ending: "crash", ...FAILED, agents: 3 },
   { name: "a CLI that times out", ...ONE_TEST, ending: "hang", timeoutMs: 1500, ...FAILED, agents: 3 },
+  { name: "no CLI on this machine", ...ONE_TEST, ending: null, ...FAILED, agents: 0 },
+  { name: "no agent-browser on this machine", ...BY_PLAN, ending: "work", agentBrowser: null, ...FAILED, agents: 0 },
   { name: "Ctrl+C while the agent works", ...ONE_TEST, ending: "hang", signal: "SIGINT", outcome: "interrupted", agents: 1, exitCode: 130 },
   { name: "SIGTERM while the agent works", ...ONE_TEST, ending: "hang", signal: "SIGTERM", outcome: "interrupted", agents: 1, exitCode: 143 },
   { name: "SIGTERM while the account is read", ...BY_PLAN, ending: "hang", signal: "SIGTERM", outcome: "interrupted", agents: 1, exitCode: 143 },
@@ -118,7 +120,7 @@ function outcomeOf(event, exitCode) {
 /** Judges once and returns the lines that were recorded, and what was left behind. */
 async function record(run) {
   const root = mkdtempSync(join(tmpdir(), "qa-record-"));
-  const clis = installFakeClis({ claude: run.ending });
+  const clis = installFakeClis({ claude: run.ending, agentBrowser: run.agentBrowser });
   const site = createServer((_, response) => response.end("<title>Billing</title><p>Plan: Trial, 7 days left</p>")).listen(0, "127.0.0.1");
   await new Promise(listening => { site.once("listening", listening); });
   createProject(root, `http://127.0.0.1:${site.address().port}`, run);

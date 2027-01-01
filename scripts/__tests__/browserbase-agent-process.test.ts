@@ -64,6 +64,7 @@ describe("browserbase-agent-process as a forked child receiving one IPC message"
       name: "UsageError",
       hint: "try again",
       exitCode: 2,
+      lasting: true,
       leaked: "secret-token",
     });
     adapter.runAgentAsync.mockRejectedValue(failure);
@@ -80,6 +81,7 @@ describe("browserbase-agent-process as a forked child receiving one IPC message"
         stack: failure.stack,
         hint: "try again",
         exitCode: 2,
+        lasting: true,
       },
     });
   });

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const forkMock = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ fork: forkMock }));
-import { resolveStagehandRequest, runStagehand } from "../stagehand-runner.mjs";
+import { resolveStagehandDependency, resolveStagehandRequest, runStagehand } from "../stagehand-runner.mjs";
 import { executeStagehandTask, resolveStagehandCdpUrl } from "../stagehand-process.mjs";
 
 let dir: string;
@@ -26,6 +26,13 @@ describe("Stagehand configuration", () => {
     vi.stubEnv("QA_STAGEHAND_MODEL", "openai/gpt-4.1-mini"); vi.stubEnv("BROWSER_CDP_URL", "");
     expect(() => resolveStagehandRequest("q", 10)).toThrow(/BROWSER_CDP_URL/);
     expect(resolveStagehandRequest("q", 10, { mode: "text-only" }).mode).toBe("text-only");
+  });
+  it("asks for no second attempt where something has to be set or installed first", () => {
+    const refusal = expect.objectContaining({ exitCode: 3, lasting: true });
+    env(); vi.stubEnv("QA_STAGEHAND_MODEL", "");
+    expect(() => resolveStagehandRequest("q", 10)).toThrow(refusal);
+    // The package is optional, and not among the dependencies of this repository.
+    expect(() => resolveStagehandDependency()).toThrow(refusal);
   });
   it("caps steps without expanding the harness budget", () => {
     env(); expect(resolveStagehandRequest("q", 5).maxSteps).toBe(5);

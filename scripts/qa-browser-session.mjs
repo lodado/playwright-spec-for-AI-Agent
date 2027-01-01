@@ -90,13 +90,13 @@ export function assertPrivateProfileDir(root = process.cwd()) {
   } catch (cause) {
     throw new EnvironmentError(
       `No QA browser profile at ${SESSION_PROFILE_DIR}.`,
-      { hint: "Run: npx playwright-spec-for-ai-agent login", cause }
+      { hint: "Run: npx playwright-spec-for-ai-agent login", lasting: true, cause }
     );
   }
   if ((stat.mode & 0o077) !== 0) {
     throw new EnvironmentError(
       "QA browser profile must be owner-only.",
-      { hint: `Run: chmod -R go-rwx ${SESSION_PROFILE_DIR}` }
+      { hint: `Run: chmod -R go-rwx ${SESSION_PROFILE_DIR}`, lasting: true }
     );
   }
   return path;
@@ -125,7 +125,7 @@ export async function importChromium() {
         "Install it (npm i -D @playwright/test && npx playwright install chromium)",
         "or pass --credentials-in-prompt to use the legacy prompt-credential flow.",
       ].join("\n"),
-      { cause }
+      { lasting: true, cause }
     );
   }
 }

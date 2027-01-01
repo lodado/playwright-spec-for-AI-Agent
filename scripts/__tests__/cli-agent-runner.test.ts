@@ -294,16 +294,17 @@ describe("the codex adapter as a CLI held by its sandbox", () => {
   });
 
   it.each([
-    ["starts no tools", 11, "cannot start"],
-    ["shows the home folder", 12, "home folder"],
-    ["leaves the network open", 13, "network"],
-    ["closes the runner's sockets", 14, "cannot reach the runner's browser"],
-    ["is unknown to this version of codex", 2, "could not be checked"],
-  ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message) => {
+    ["starts no tools", 11, "cannot start", true],
+    ["shows the home folder", 12, "home folder", true],
+    ["leaves the network open", 13, "network", true],
+    ["closes the runner's sockets", 14, "cannot reach the runner's browser", true],
+    // A check that took too long looks the same, and may end in time the next time.
+    ["is unknown to this version of codex", 2, "could not be checked", false],
+  ])("to be refused a browser, before any model call, when its sandbox %s", async (_case, status, message, lasting) => {
     use("codex", {}, status);
 
     await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
-      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("QA_AI_ADAPTER=claude"),
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("QA_AI_ADAPTER=claude"), lasting,
     });
 
     expect(fake.wasCalled("codex")).toBe(false);
@@ -446,7 +447,7 @@ describe("a CLI run as something that leaves nothing behind", () => {
     // An address in the operator's shell is a browser nobody guards.
     use("claude");
 
-    await expect(runAgentAsync("q", null, { ...BROWSE, cdpUrl: undefined })).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`") });
+    await expect(runAgentAsync("q", null, { ...BROWSE, cdpUrl: undefined })).rejects.toMatchObject({ exitCode: 3, hint: expect.stringContaining("`login`"), lasting: true });
 
     expect(fake.wasCalled("claude")).toBe(false);
   });
