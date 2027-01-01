@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   chmodSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -27,7 +28,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
 import { reportableUrl } from "./judge-verdict.mjs";
-import { captureSettledEvidence } from "./qa-evidence.mjs";
+import { captureSettledEvidence, listRequests } from "./qa-evidence.mjs";
+
+/**
+ * What a trace holds: pictures of the whole session. With `snapshots`, Playwright
+ * also saves every request with its cookies and its answer, and a trace is passed
+ * on like the rest of the evidence.
+ */
+const TRACE_OPTIONS = { screenshots: true, snapshots: false };
 
 export const SESSION_PROFILE_DIR = join(".private", "qa-browser-profile");
 
@@ -320,12 +328,13 @@ function firstVideo(context) {
  * Returns `{ cdpUrl, capture, close, evidence }`; keep it open for the whole
  * agent run. `close()` resolves to the evidence summary.
  *
- * `evidenceDir` turns on the runner-owned capture set: a Playwright trace,
- * a HAR of every request, and a settled screenshot + aria snapshot per open
- * page taken just before teardown. `recordVideoDir` saves the session as webm,
- * renamed from Playwright's random filename to `<label>.webm` so the file maps
- * back to the run that produced it. `temporaryProfile` opens a browser that knows
- * no login instead of the operator's profile.
+ * `evidenceDir` turns on the runner-owned capture set: a Playwright trace, a
+ * HAR that lists every request, and a settled screenshot + aria snapshot per
+ * open page taken just before teardown. None of it can sign anybody in.
+ * `recordVideoDir` saves the session as webm, renamed from Playwright's random
+ * filename to `<label>.webm` so the file maps back to the run that produced it.
+ * `temporaryProfile` opens a browser that knows no login instead of the
+ * operator's profile.
  *
  * ponytail: capture is exposed as `capture(label)` rather than driven on an
  * interval, because the hermes adapter runs the agent with spawnSync — a timer
@@ -402,6 +411,9 @@ async function launchIntoProfile(profileDir, {
     ariaSnapshots: [],
     violations: [],
   };
+  // What the browser writes of its requests holds the login. It goes where the raw
+  // trace goes, and the evidence gets a list of the requests.
+  const rawHar = evidenceDir ? join(tracesDir, "requests.har") : null;
 
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
@@ -416,7 +428,7 @@ async function launchIntoProfile(profileDir, {
       "--remote-debugging-address=127.0.0.1",
     ],
     ...(recordVideoDir ? { recordVideo: { dir: recordVideoDir } } : {}),
-    ...(evidence.harPath ? { recordHar: { path: evidence.harPath } } : {}),
+    ...(rawHar ? { recordHar: { path: rawHar, content: "omit" } } : {}),
   });
 
   try {
@@ -435,7 +447,7 @@ async function launchIntoProfile(profileDir, {
 
   if (evidenceDir) {
     try {
-      await context.tracing.start({ screenshots: true, snapshots: true });
+      await context.tracing.start(TRACE_OPTIONS);
       evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
     } catch (error) {
       evidence.violations.push({
@@ -484,6 +496,14 @@ async function launchIntoProfile(profileDir, {
         detail: describe(error),
       });
     }
+    if (rawHar) {
+      try {
+        writeFileSync(evidence.harPath, JSON.stringify(listRequests(JSON.parse(readFileSync(rawHar, "utf8")))));
+      } catch (error) {
+        evidence.violations.push({ kind: "capture-failed", detail: `har: ${describe(error)}` });
+        evidence.harPath = null;
+      }
+    }
     removeFolders();
     if (video) {
       try {
@@ -519,6 +539,9 @@ async function launchIntoProfile(profileDir, {
  * disconnects; it never closes the operator's browser. The request guards cover
  * every tab of that browser while the run is connected, because the agent can
  * switch between them.
+ *
+ * `signIn` gets the context of a browser that is not signed in yet, and only it
+ * may put a login there: a trace keeps the arguments of every later call.
  */
 export async function connectExistingBrowser({
   cdpUrl,
@@ -527,6 +550,7 @@ export async function connectExistingBrowser({
   allowedOrigins = [],
   siteOrigins = allowedOrigins,
   blockMutations = false,
+  signIn = async _context => {},
   chromiumFactory = importChromium,
 } = {}) {
   if (!cdpUrl) {
@@ -575,18 +599,19 @@ export async function connectExistingBrowser({
 
   const context = browser.contexts()[0] ?? (await browser.newContext());
   const operatorTabs = context.pages();
-  if (allowedOrigins.length > 0 || blockMutations) {
-    try {
+  try {
+    await signIn(context);
+    if (allowedOrigins.length > 0 || blockMutations) {
       await installRequestGuards(context, { allowedOrigins, blockMutations, violations: evidence.violations });
-    } catch (error) {
-      await browser.close();
-      throw error;
     }
+  } catch (error) {
+    await browser.close();
+    throw error;
   }
 
   if (evidenceDir) {
     try {
-      await context.tracing.start({ screenshots: true, snapshots: true });
+      await context.tracing.start(TRACE_OPTIONS);
       evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
     } catch (error) {
       evidence.violations.push({

@@ -532,11 +532,21 @@ function dryRunJudge(run) {
   return EXIT_OK;
 }
 
+/** Puts the login of a storage state into a browser. */
+async function seedLogin(context, state, origin) {
+  await context.addCookies(cookiesForOrigin(state.cookies, origin));
+  const items = buildLocalStorageEntries(state.origins, origin);
+  if (items.length) await context.addInitScript(({ origin, items }) => {
+    if (location.origin === origin) for (const item of items) localStorage.setItem(item.name, item.value);
+  }, { origin, items });
+}
+
 async function launchRemoteSession({ cloudIdentity, cloudContext, cloudOptions, paths, runId }, state) {
   const session = await launchBrowserbaseSession({
     ...cloudIdentity, contextId: state ? null : cloudContext?.contextId ?? null,
     persist: false, timeoutSeconds: cloudOptions.timeoutSeconds,
     evidenceDir: paths.evidenceDir, label: `${paths.slug}-${runId}`,
+    ...(state ? { signIn: context => seedLogin(context, state, cloudIdentity.origin) } : {}),
   });
   // oracle:side-effect existing operator output moved unchanged out of main (P1 keeps stdout)
   console.log(`Browserbase session: ${session.metadata.sessionId}`);
@@ -568,17 +578,10 @@ async function waitForAuthMarkers(browserPage, cloudContext, origin) {
   }
 }
 
-/** Seed a storage state, or prove the saved Context is still signed in. */
+/** Opens the target, and proves that a saved Context is still signed in. A storage state was put in when the browser opened. */
 async function authenticateRemoteSession({ config, targetUrl, cloudIdentity, cloudContext }, remoteSession, state) {
   const loginRequired = isAuthRequired(config);
   try {
-    if (state) {
-      await remoteSession.context.addCookies(cookiesForOrigin(state.cookies, cloudIdentity.origin));
-      const items = buildLocalStorageEntries(state.origins, cloudIdentity.origin);
-      if (items.length) await remoteSession.context.addInitScript(({ origin, items }) => {
-        if (location.origin === origin) for (const item of items) localStorage.setItem(item.name, item.value);
-      }, { origin: cloudIdentity.origin, items });
-    }
     const browserPage = remoteSession.context.pages()[0] || await remoteSession.context.newPage();
     const authUrl = !state && loginRequired && cloudContext?.successUrl ? cloudContext.successUrl : targetUrl;
     const response = await browserPage.goto(authUrl, { waitUntil: "domcontentloaded", timeout: 30000 });

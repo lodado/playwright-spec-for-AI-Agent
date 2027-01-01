@@ -154,6 +154,15 @@ jobs:
 diagnostic print. Add `--check-network` to also fetch each configured target URL
 (HEAD/GET, 10-second timeout), and `--json` for a machine-readable report.
 
+### Artifacts of 9.0.0 and earlier
+
+Up to 9.0.0, the files `evidence/*.har` and `evidence/*-trace.zip` held the cookies and
+headers of the signed-in session. Whoever can download such an artifact can act as your
+QA account until that session ends. Later versions write neither.
+
+If a workflow uploaded such files, delete those artifacts, and sign the QA account out
+on all devices.
+
 ## Read the result without opening the logs
 
 ### `$GITHUB_STEP_SUMMARY`

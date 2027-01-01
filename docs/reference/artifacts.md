@@ -216,11 +216,17 @@ ladder is in
 | Field           | Type            | Null when                                                        |
 | --------------- | --------------- | ------------------------------------------------------------------ |
 | `tracePath`     | string｜null    | Tracing failed to start, or failed to stop.                        |
-| `harPath`       | string｜null    | The browser was attached rather than launched.                     |
+| `harPath`       | string｜null    | The browser was attached rather than launched, or left no record that can be read. |
 | `videoPath`     | string｜null    | `QA_RECORD_VIDEO` is unset, or the browser was attached.           |
 | `screenshots`   | string[]        | —                                                                  |
 | `ariaSnapshots` | string[]        | —                                                                  |
 | `violations`    | object[]        | —                                                                  |
+
+These files get uploaded and passed on, so nobody can sign in with them. The HAR is a
+list of the requests: time, method, address without its query, status, and size. It has
+no cookies, headers, or bodies. The trace is a film strip of the session, without the
+page sources and requests that Playwright can record as well. Both still show what the
+account shows, as the screenshots and snapshots do.
 
 Each test is judged in an AI session and a browser of its own. The lists above
 then hold the captures of every session. `tracePath`, `harPath`, and `videoPath`

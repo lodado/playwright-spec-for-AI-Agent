@@ -143,7 +143,7 @@ export async function launchBrowserbaseSession({
   root = process.cwd(), projectId = process.env.BROWSERBASE_PROJECT_ID?.trim(), origin,
   profile = "default", contextId = null, persist = false, timeoutSeconds = 600,
   evidenceDir = null, label = "session", client = null, connect = connectExistingBrowser,
-  holdLockUntilSaved = false, signal = null, profileUnlock = null,
+  holdLockUntilSaved = false, signal = null, profileUnlock = null, signIn = undefined,
 } = {}) {
   signal?.throwIfAborted();
   client ??= createBrowserbaseClient();
@@ -160,7 +160,7 @@ export async function launchBrowserbaseSession({
     }
     allocated = await client.createSession({ contextId: contextId ?? undefined, persist, timeout: timeoutSeconds });
     signal?.throwIfAborted();
-    attached = await connect({ cdpUrl: allocated.connectUrl, evidenceDir, label });
+    attached = await connect({ cdpUrl: allocated.connectUrl, evidenceDir, label, signIn });
     signal?.throwIfAborted();
   } catch {
     try { if (attached) await attached.close(); }

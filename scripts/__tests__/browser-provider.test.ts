@@ -128,8 +128,9 @@ describe("owned remote session lifecycle", () => {
   it("attaches the allocated session, records safe metadata, and releases once", async () => {
     const r = root(), api = client(), attached = connection();
     const connect = vi.fn(async () => attached);
-    const session = await launchBrowserbaseSession({ root: r, ...identity, client: api, connect, timeoutSeconds: 120 });
-    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ cdpUrl: expect.stringContaining("TOPSECRET") }));
+    const signIn = async () => {};
+    const session = await launchBrowserbaseSession({ root: r, ...identity, client: api, connect, timeoutSeconds: 120, signIn });
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ cdpUrl: expect.stringContaining("TOPSECRET"), signIn }));
     expect(session.evidence.browserProvider).toMatchObject({ name: "browserbase", sessionId: "session-1" });
     expect(JSON.stringify(session.evidence)).not.toContain("TOPSECRET");
     await session.close(); await session.close();

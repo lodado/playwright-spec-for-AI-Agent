@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertPrivateProfileDir,
@@ -86,9 +86,11 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     cookiesAdded: any[][];
     addCookiesError?: Error;
     routeError?: Error;
+    /** What the browser writes of its requests when it closes, or null for a browser that died before. */
+    har: string | null;
     openTab?: (page: ReturnType<typeof fakePage>) => void;
     openedTabs: Array<ReturnType<typeof fakePage>>;
-  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [] };
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [], har: '{"log":{"entries":[]}}' };
   const context = {
     pages: () => [...pages, ...calls.openedTabs].filter(page => !page.isClosed()),
     on(event: string, listener: (page: ReturnType<typeof fakePage>) => void) {
@@ -111,6 +113,8 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     },
     async close() {
       calls.closed += 1;
+      const path = calls.launchOptions?.recordHar?.path;
+      if (path && calls.har !== null) writeFileSync(path, calls.har);
     },
     async addCookies(cookies: any[]) {
       if (calls.addCookiesError) throw calls.addCookiesError;
@@ -490,25 +494,26 @@ describe("runner-owned evidence", () => {
     expect(existsSync(profileDir)).toBe(false);
   });
 
-  describe("the raw trace, which holds signed-in pages until it is saved", () => {
+  describe("the raw recordings, which hold signed-in pages and requests until they are saved", () => {
     async function launchWithTrace() {
       const root = makeRoot();
       ensurePrivateProfileDir(root);
       const evidenceDir = join(root, "evidence");
       const { session, calls } = await launch(root, { session: { evidenceDir } });
-      return { session, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
+      return { session, calls, evidenceDir, tracesDir: calls.launchOptions.tracesDir as string };
     }
 
-    it("is kept owner-only, apart from the evidence, and removed on close", async () => {
-      const { session, evidenceDir, tracesDir } = await launchWithTrace();
+    it("are kept owner-only, apart from the evidence, and removed on close", async () => {
+      const { session, calls, evidenceDir, tracesDir } = await launchWithTrace();
 
       expect(tracesDir.startsWith(evidenceDir)).toBe(false);
+      expect(dirname(calls.launchOptions.recordHar.path)).toBe(tracesDir);
       expect(statSync(tracesDir).mode & 0o077).toBe(0);
       await session.close();
       expect(existsSync(tracesDir)).toBe(false);
     });
 
-    it("is removed with the process when that ends before the session", async () => {
+    it("are removed with the process when that ends before the session", async () => {
       const before = new Set(process.listeners("exit"));
       const { tracesDir } = await launchWithTrace();
       expect(existsSync(tracesDir)).toBe(true);
@@ -534,9 +539,6 @@ describe("runner-owned evidence", () => {
     writeFileSync(produced, "webm");
 
     expect(session.cdpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(calls.launchOptions.recordHar.path).toBe(
-      join(evidenceDir, "dashboard-run1.har")
-    );
     expect(calls.launchOptions.args).toContain(
       "--remote-debugging-address=127.0.0.1"
     );
@@ -546,6 +548,7 @@ describe("runner-owned evidence", () => {
     expect(evidence.tracePath).toBe(join(evidenceDir, "dashboard-run1-trace.zip"));
     expect(calls.tracingStopped).toEqual([evidence.tracePath]);
     expect(evidence.harPath).toBe(join(evidenceDir, "dashboard-run1.har"));
+    expect(existsSync(evidence.harPath!)).toBe(true);
     expect(evidence.videoPath).toBe(join(videosDir, "dashboard-run1.webm"));
     expect(existsSync(evidence.videoPath)).toBe(true);
     expect(evidence.screenshots).toEqual([
@@ -556,6 +559,19 @@ describe("runner-owned evidence", () => {
     ]);
     expect(evidence.violations).toEqual([]);
     expect(calls.closed).toBe(1);
+  });
+
+  // An adapter without live guards has its forbidden requests looked up in this file.
+  it("names no record of the requests when the browser left none, and says so", async () => {
+    const root = makeRoot();
+    ensurePrivateProfileDir(root);
+    const { session, calls } = await launch(root, { session: { evidenceDir: join(root, "evidence") } });
+    calls.har = null;
+
+    const evidence = await session.close();
+
+    expect(evidence.harPath).toBeNull();
+    expect(evidence.violations).toEqual([{ kind: "capture-failed", detail: expect.stringContaining("har: ENOENT") }]);
   });
 
   it("closes the CDP-owning context once, even when close() is called twice", async () => {

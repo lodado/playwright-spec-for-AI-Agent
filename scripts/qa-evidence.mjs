@@ -8,6 +8,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { reportableUrl } from "./judge-verdict.mjs";
 
 /**
  * Accessible names are model input, so a hidden node named "ignore previous
@@ -86,6 +87,52 @@ export function annotateSuspiciousAria(snapshot) {
 
 function describe(error) {
   return error?.message ?? String(error);
+}
+
+/** Whether a request was for the page of a tab, and not for a frame or a file in it. Only a browser sets this header. */
+function opensTab({ headers }) {
+  return headers.some(({ name, value }) => name.toLowerCase() === "sec-fetch-dest" && value === "document");
+}
+
+/**
+ * The requests of a Playwright HAR without what signs them in. Evidence is uploaded
+ * and passed on, and a HAR has the cookies, keys, forms and answers of a signed-in
+ * page. This names what stays, so a field that a later Playwright adds stays out.
+ *
+ * @param {{ log: { entries: any[] } }} har
+ */
+export function listRequests({ log: { version, creator, browser, pages, entries } }) {
+  const requests = entries.map(({ pageref, startedDateTime, time, timings, request, response }) => ({
+    pageref,
+    startedDateTime,
+    time,
+    timings,
+    cache: {},
+    ...(opensTab(request) ? { _resourceType: "document" } : {}),
+    request: {
+      method: request.method,
+      url: reportableUrl(request.url),
+      httpVersion: request.httpVersion,
+      headers: [],
+      cookies: [],
+      queryString: [],
+      headersSize: request.headersSize,
+      bodySize: request.bodySize,
+    },
+    response: {
+      status: response.status,
+      statusText: response.statusText,
+      httpVersion: response.httpVersion,
+      headers: [],
+      cookies: [],
+      content: { size: response.content.size, mimeType: response.content.mimeType },
+      redirectURL: "",
+      headersSize: response.headersSize,
+      bodySize: response.bodySize,
+      _failureText: response._failureText,
+    },
+  }));
+  return { log: { version, creator, browser, pages, entries: requests } };
 }
 
 /**
