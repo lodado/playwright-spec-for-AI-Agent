@@ -13,6 +13,23 @@
 > forward, commit subjects are written in English (see `CONTRIBUTING.md`),
 > because release-please publishes each one unedited.
 
+## [9.0.1](https://github.com/lodado/playwright-spec-for-AI-Agent/compare/v9.0.0...v9.0.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* accept a quote whose spaces differ from the capture, and refuse one cut out of a longer number ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* find a tab that went to a plain http site in the recorded requests ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* keep a page's own statistics requests from handing a read-only run to a person ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* keep the login, tokens and passwords out of the HAR, the trace and the captures ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* refuse an agent-browser that reports a press as done that never reached the control ([#59](https://github.com/lodado/playwright-spec-for-AI-Agent/issues/59)) ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* say in every report that a pass is not confirmed, because nobody took the last step ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* say that a rented browser refused the login ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* send a test to a person when the thing it checks is missing and the page does not say why ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* show why Codex stopped, without the prompt it repeats ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* stop at once when only a person can remove the cause, such as a missing program ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+* tell the agent how to measure a page, and never to repeat a press ([356ae71](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/356ae710b997969be754ca54fd1c36f538241e2b))
+
 ## [9.0.0](https://github.com/lodado/playwright-spec-for-AI-Agent/compare/v8.0.0...v9.0.0) (2027-01-01)
 
 
