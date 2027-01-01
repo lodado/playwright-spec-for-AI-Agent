@@ -290,11 +290,13 @@ function siteOf(address) {
 /**
  * The record of a write that was stopped. One to the product means that
  * something wrote where nothing may. A page sends one to another site by itself,
- * to its statistics service, and that tells nothing about the product.
+ * to its statistics service, and that tells nothing about the product. When a name
+ * is missing on either side, nobody can tell, and it counts as one to the product.
  */
 function describeStoppedWrite(method, url, allowed) {
   const site = siteOf(url);
-  const isElsewhere = site !== null && allowed.size > 0 && ![...allowed].some(origin => siteOf(origin) === site);
+  const productSites = [...allowed].map(siteOf);
+  const isElsewhere = productSites.length > 0 && ![site, ...productSites].includes(null) && !productSites.includes(site);
   return isElsewhere
     ? { kind: "blocked-off-site-mutation", detail: `${method} ${reportableUrl(url)}` }
     : { kind: "blocked-mutation", detail: `${method} ${new URL(url).pathname}` };

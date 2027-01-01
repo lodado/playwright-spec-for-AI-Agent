@@ -713,10 +713,10 @@ describe("runner-owned evidence", () => {
   });
 
   describe("a write that is stopped on a page of one site", () => {
-    async function stopped(url: string, pageOrigin = "https://staging.acmecorp.com") {
+    async function stopped(url: string, pageOrigin = "https://staging.acmecorp.com", ...otherOrigins: string[]) {
       const root = makeRoot();
       ensurePrivateProfileDir(root);
-      const { session, calls } = await launch(root, { session: { allowedOrigins: [pageOrigin], blockMutations: true } });
+      const { session, calls } = await launch(root, { session: { allowedOrigins: [pageOrigin, ...otherOrigins], blockMutations: true } });
       const write = fakeRoute(url, "POST", { navigation: false });
       await calls.routeHandler!(write);
       expect(write.outcome).toEqual(["abort:blockedbyclient"]);
@@ -728,20 +728,28 @@ describe("runner-owned evidence", () => {
       ["an API on a host of its own", "https://api.acmecorp.com/api/x", undefined],
       ["another port", "http://staging.acmecorp.com:8080/api/x", undefined],
       // A name that does not tell whose server it is stays on the strict side.
-      ["another site under co.uk", "https://adverts.co.uk/api/x", "https://shop.co.uk"],
+      ["another site under an ending of two parts, such as co.uk", "https://adverts.co.test/api/x", "https://shop.co.test"],
       ["a server of the same private network", "http://api:4000/api/x", "http://web:3000"],
       ["a name on this machine", "http://api.localhost:4000/api/x", "http://localhost:3000"],
       ["an address without a name", "http://10.0.0.7:4000/api/x", undefined],
+      // So does the name of the page: a product that runs on this machine may keep its data elsewhere.
+      ["any other server, from a page on this machine", "https://api.acmecorp.com/api/x", "http://localhost:3000"],
+      ["any other server, from a page on an address without a name", "https://api.acmecorp.com/api/x", "http://127.0.0.1:3000"],
+      ["any other server, from a page in a private network", "https://api.acmecorp.com/api/x", "http://web:3000"],
     ])("counts as a write to the product when it goes to %s", async (_case, url, pageOrigin) => {
       expect(await stopped(url, pageOrigin)).toEqual([{ kind: "blocked-mutation", detail: "POST /api/x" }]);
     });
 
     it.each([
-      ["a statistics service", "https://www.statistics.example/collect?visitor=7", "https://www.statistics.example/collect", undefined],
-      ["a statistics service, from a page on this machine", "https://www.statistics.example/collect", "https://www.statistics.example/collect", "http://127.0.0.1:3000"],
-      ["a site whose name only ends like the product's", "https://notacmecorp.com/x", "https://notacmecorp.com/x", undefined],
-    ])("is told apart, with its address, when it goes to %s", async (_case, url, shown, pageOrigin) => {
-      expect(await stopped(url, pageOrigin)).toEqual([{ kind: "blocked-off-site-mutation", detail: `POST ${shown}` }]);
+      ["a statistics service", "https://www.statistics.test/collect?visitor=7", "https://www.statistics.test/collect"],
+      ["a site whose name only ends like the product's", "https://notacme.test/x", "https://notacme.test/x"],
+    ])("is told apart, with its address, when it goes to %s", async (_case, url, shown) => {
+      expect(await stopped(url, "https://staging.acme.test")).toEqual([{ kind: "blocked-off-site-mutation", detail: `POST ${shown}` }]);
+    });
+
+    it("counts as a write to the product when one of the product's own addresses has no name", async () => {
+      const allowedOrigins = ["https://staging.acme.test", "http://10.0.0.7:4000"];
+      expect(await stopped("https://api.other.test/api/x", ...allowedOrigins)).toEqual([{ kind: "blocked-mutation", detail: "POST /api/x" }]);
     });
   });
 

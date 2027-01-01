@@ -300,9 +300,11 @@ like every other. Most pages send one by themselves, to a statistics service, so
 says nothing about the product. Another site is a host whose last two labels differ
 from those of every allowed origin: on a page of `staging.shop.test`, a write to
 `api.shop.test` is one to the product. So is one to a host whose name does not say
-whose it is: an IP address, `localhost`, or a name without a dot. Two sites under
-`co.uk` are taken for one. If your API is on another site than your pages, name its
-origin in [`allowedOrigins`](../reference/configuration.md#allowedorigins).
+whose it is: an IP address, `localhost`, or a name without a dot. When an allowed
+origin has such a host, as that of an app on your own machine has, every write counts
+as one to the product. Two sites under `co.uk` are taken for one. If your API is on
+another site than your pages, name its origin in
+[`allowedOrigins`](../reference/configuration.md#allowedorigins).
 
 `off-origin-redirect` is a tab that arrived at another origin past the live guards.
 These stop a link that leaves the site in the tab it is in. They stop neither a
@@ -323,7 +325,10 @@ while `spawnSync` holds the event loop, so the same two checks are applied to th
 recorded HAR after the run: off-origin `document` requests, and non-GET/HEAD
 requests to an allowed origin. The HAR does not say how a tab got somewhere, so
 there a redirect or a new tab counts as `off-origin-navigation` too, and fails the
-run. The reasoning behind that split is in
+run. A tab that a script opens with `window.open` is missing from that HAR, and so
+is everything it requests: nobody notices when it writes or leaves the site. An
+adapter that leaves the event loop free has no such gap. The reasoning behind that
+split is in
 [the pipeline explanation](./pipeline.md#the-adapter-seam).
 
 A violation counts for the whole run, also when it happened in a session that
