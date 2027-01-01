@@ -132,8 +132,11 @@ already gates the pass.
   reference does not count, because the capture is from another moment; or
 - a `detail` whose quoted strings (2+ characters, straight or curly quotes)
   all occur in one readable ARIA snapshot registered in this run. Matching
-  collapses whitespace, preserves case, and requires word boundaries, so
-  `"98 pts"` does not match `"198 pts"`. One kind of quote may begin inside a word.
+  preserves case and takes whole words only, so `"98 pts"` does not match
+  `"198 pts"`. A space counts only between two digits: `"Minutes10"` matches
+  `"Minutes 10"`, but `"110"` does not match `"1 10"`. Two parts of a page have a space
+  between them in one reading of it and none in another.
+  One kind of quote may begin inside a word.
   Korean writes the honorific 님 as part of the name, and an agent is told to leave
   names out. So `"님은 Heron 요금제를 쓰고 있어요"` matches a screen that shows a name
   in front of it.

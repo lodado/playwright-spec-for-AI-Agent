@@ -295,6 +295,29 @@ describe("findCapturesOf as the quotes behind one claim", () => {
     expect(findIn(["님은 Heron 요금제를 쓰고 있어요"])).toEqual([TARGET]);
   });
 
+  // The same label and number are "Minutes 10" in one reading of a page and "Minutes10" in another.
+  describe("with spaces at other places than in the capture", () => {
+    const shows = (screen: string, quote: string) =>
+      findCapturesOf([quote], [TARGET], { fileExists: () => true, readText: () => `- text: ${screen}` }).length > 0;
+
+    it.each([
+      ["Minutes 10 / 60", "Minutes10/60"],
+      ["Minutes10/60", "Minutes 10 / 60"],
+      ["10/60 minutes", "/ 60 minutes"],
+      ["Left:10", "Left:"],
+      ["남은 시간 10분", "남은시간 10 분"],
+    ])("to be the capture of %j for %j", (screen, quote) => expect(shows(screen, quote)).toBe(true));
+
+    it.each([
+      ["Minutes 100", "Minutes10"],
+      ["Minutes 1 10", "Minutes 110"],
+      ["Minutes 110", "Minutes 1 10"],
+      ["Product tour", "P r o"],
+      ["Minutes 10", " "],
+      ["Minutes 10", "  "],
+    ])("to be nothing on %j for %j, which is another text", (screen, quote) => expect(shows(screen, quote)).toBe(false));
+  });
+
   it.each([
     ["one of them is on no capture", ["Basic plan", "Enterprise plan"]],
     ["it is only part of a word", ["Start Pro"]],
