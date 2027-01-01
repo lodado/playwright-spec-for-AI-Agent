@@ -507,7 +507,10 @@ Result mapping:
 | `manual_review` | `other`     |
 | anything else   | `other`     |
 
-Nothing unrecognised ever maps to `passed`. Per-check `duration` is `0`, because the
+Nothing unrecognised ever maps to `passed`. A check's `message` is its `detail`. The
+status cannot say that a pass is not confirmed, or that a floor rule or the review
+lowered a result, so then the message starts with it: `pass (not confirmed): …` or
+`manual_review (was pass): …`. Per-check `duration` is `0`, because the
 judgment does not record it; the run's total lives on `results.summary.duration`,
 taken from `agentMeta.durationMs`.
 

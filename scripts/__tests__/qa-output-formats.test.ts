@@ -113,6 +113,16 @@ describe("CTRF projection", () => {
     );
   });
 
+  // A dashboard shows the status and the message, and nobody looks into `extra`.
+  it("says in the message how far a pass goes, and what a result was before somebody doubted it", () => {
+    const unconfirmed = { item: "sends the report", result: "pass", detail: "The button is there.", liveRunPolicy: "judgment-interaction-no-confirm" };
+    const doubted = { item: "deletes the report", result: "manual_review", detail: "", demotedFrom: "pass" };
+    expect(toCtrf({ ...judgment, checks: [unconfirmed, doubted] }).results.tests).toMatchObject([
+      { status: "passed", rawStatus: "pass", message: "pass (not confirmed): The button is there." },
+      { status: "other", rawStatus: "manual_review", message: "manual_review (was pass)" },
+    ]);
+  });
+
   it("keeps judgment-only fields under results.extra", () => {
     const { extra, environment } = toCtrf(judgment, { page: "dashboard" }).results;
     expect(extra).toMatchObject({

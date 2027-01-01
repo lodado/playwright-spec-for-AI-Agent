@@ -465,7 +465,7 @@ function closingComment(plan) {
   return [
     `Closed by \`${plan.runId || "a later run"}\`: ${plan.reason}.`,
     "",
-    "This was closed by a re-judgment against staging, not by a merge — the fix is confirmed against the deployed page.",
+    "This was closed by a re-judgment of the deployed page, not by a merge.",
     ...(plan.situation ? ["", "It was judged on this account:", ...quoteSituation(plan.situation)] : []),
     ...(link ? ["", `Run: ${link}`] : []),
   ].join("\n");

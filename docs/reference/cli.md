@@ -373,7 +373,9 @@ Exit codes: 0. 2 when `--page=` is missing.
 
 Renders one table over every configured page's latest judgment. Besides the verdict
 it has a column for the account the verdict is about, and one for how many of the
-page's spec documents it covers (`2/7`).
+page's spec documents it covers (`2/7`). `Checks (p/f/m)` counts the checks that
+passed, failed, and need a person. `8/0/0 (2 not confirmed)` says that two of the eight
+passes [stopped before the step that confirms](../explanation/how-verdicts-are-decided.md#what-earns-which-result).
 
 | Option               | Default             | Required | Effect                                              |
 | -------------------- | ------------------- | -------- | ----------------------------------------------------- |

@@ -12,7 +12,7 @@
  * would simply fail validation.
  */
 import { writeFileSync } from "node:fs";
-import { summarizeSituation } from "./situation-report.mjs";
+import { describeResult, summarizeSituation } from "./situation-report.mjs";
 
 /** The spec version this projection targets; the shape also validates under 1.0.0. */
 export const CTRF_SPEC_VERSION = "0.0.0";
@@ -44,6 +44,12 @@ function nested(object) {
   return Object.keys(value).length ? value : undefined;
 }
 
+/** What the judge saw, behind what the status cannot say: that a pass is not confirmed, or that a result was lowered. */
+function messageOf(check) {
+  const described = describeResult(check);
+  return [described === check.result ? "" : described, String(check.detail ?? "").trim()].filter(Boolean).join(": ") || undefined;
+}
+
 /**
  * @param {object} judgment — a judgment artifact; every field is optional here,
  *   so an artifact written by an older version still produces a valid report.
@@ -58,15 +64,14 @@ export function toCtrf(judgment, { page = "", tool = {} } = {}) {
   const stop = Number.isNaN(judgedAt) ? 0 : judgedAt;
 
   const tests = (Array.isArray(judgment?.checks) ? judgment.checks : []).map(
-    (check, index) => {
-      const detail = String(check?.detail ?? "").trim();
-      return compact({
+    (check, index) =>
+      compact({
         name: String(check?.item ?? `check ${index + 1}`),
         status: ctrfStatus(check?.result),
         // The judge scores every check inside one agent pass, so per-check
         // timing does not exist; the whole run's time lives on the summary.
         duration: 0,
-        message: detail || undefined,
+        message: messageOf(check ?? {}),
         rawStatus: typeof check?.result === "string" ? check.result : undefined,
         extra: nested({
           cause: check?.cause,
@@ -81,8 +86,7 @@ export function toCtrf(judgment, { page = "", tool = {} } = {}) {
           skipReason: check?.skipReason,
           demotedFrom: check?.demotedFrom,
         }),
-      });
-    }
+      })
   );
 
   const count = status => tests.filter(test => test.status === status).length;
