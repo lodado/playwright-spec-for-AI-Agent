@@ -7,11 +7,11 @@
  * its evidence claim is re-verified here in code, and a recommendation that
  * names a check the judgment does not contain is dropped rather than shipped.
  */
-import { maskEmailAddresses } from "./agent-output.mjs";
 import { AgentOutputError } from "./errors.mjs";
 import { hashText } from "./spec-hash.mjs";
 import { hasConcreteEvidence, listRunnerFiles } from "./judge-verdict.mjs";
 import { LEFT_OUT } from "./judgment.mjs";
+import { maskEmailAddresses } from "./mask-email.mjs";
 import { evidenceIo } from "./node-io.mjs";
 
 /**

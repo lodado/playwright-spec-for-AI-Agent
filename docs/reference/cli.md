@@ -488,9 +488,11 @@ plan, because a verdict that repairs itself is a verdict nobody can trust.
 
 Everything the judge wrote is quoted, never inlined as instruction, and scanned
 with the same injection patterns the runner applies to aria snapshots; a
-suspicious line keeps its text and gains an `[!] injection-shaped` marker. This
-is the one artifact whose reader holds write access to the repository, so it is
-built to be read as evidence rather than obeyed.
+suspicious line keeps its text and gains an `[!] injection-shaped` marker. A
+heading holds only the title of a test that the plan or the specs have; what the
+judge calls a check that nobody planned is quoted below it. This is the one
+artifact whose reader holds write access to the repository, so it is built to be
+read as evidence rather than obeyed.
 
 Exit codes: 0, including when there is no judgment to hand off. 2 when `--page=`
 is missing or `--out=` cannot be written.

@@ -107,6 +107,26 @@ describe("decideSituation as an answer that writes an essay into its facts", () 
   });
 });
 
+describe("decideSituation as an answer that names the person whose account it is", () => {
+  // Issues and Slack messages name the facts. The agent is told to leave addresses out, and may forget it.
+  const leavingOut = (facts: object[], fact: string) =>
+    decide({ ...ANSWER, facts, documents: [], tests: [{ id: "T2", applies: "no", fact }] });
+
+  it("to be the facts without the email address, also where the cut goes through it", () => {
+    const name = "credits of kim@example.com";
+    const { facts, leftOut } = leavingOut([{ ...CREDITS, name, value: `${"none ".repeat(21)}for kim@example.com` }], name);
+
+    expect(facts).toMatchObject([{ name: "credits of [email address]", value: `${"none ".repeat(21)}for [email add…` }]);
+    expect(leftOut).toMatchObject([{ checkId: "chk_b", because: { name: "credits of [email address]" } }]);
+  });
+
+  it("to be no reason when it gives one name to two addresses", () => {
+    const owner = (value: string) => ({ ...CREDITS, name: "owner", value });
+
+    expect(leavingOut([owner("kim@example.com"), owner("park@example.com")], "owner").leftOut).toEqual([]);
+  });
+});
+
 describe("decideSituation as a closed document nobody showed a reason for", () => {
   const ALL = ["chk_a", "chk_c", "chk_d"];
   const closing = (entry: object | null) => ({ ...ANSWER, documents: [ANSWER.documents[0], ...(entry ? [entry] : [])] });

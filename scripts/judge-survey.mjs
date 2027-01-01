@@ -18,6 +18,7 @@ import {
   renderSurveyDocuments,
 } from "./judge-situation.mjs";
 import { dedupeViolations, findCapturesOf } from "./judge-verdict.mjs";
+import { maskEmailAddresses } from "./mask-email.mjs";
 import { evidenceIo, ledgerIo } from "./node-io.mjs";
 import { appendRunEvent } from "./qa-run-ledger.mjs";
 import { isAuthRequired } from "./staging-qa-config.mjs";
@@ -86,7 +87,8 @@ function splitStopped(run, seen) {
 /** Every test on a page nobody can read would fail to run in the same way, one session at a time. */
 function assertReadable({ page, saw }, stopped) {
   if (String(page).trim().toLowerCase() !== "blocked") return;
-  throw new EnvironmentError(`The target page could not be read, so no test was judged. The agent saw: ${saw || "nothing it could name"}`, {
+  const seen = maskEmailAddresses(String(saw || "nothing it could name"));
+  throw new EnvironmentError(`The target page could not be read, so no test was judged. The agent saw: ${seen}`, {
     hint: [
       "Open the page with the QA account. A session that expired needs a new login; an error there can also be the product's.",
       ...(stopped.length

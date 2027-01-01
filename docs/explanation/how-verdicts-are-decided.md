@@ -430,10 +430,11 @@ reviewer gets an equal share of each, taken from around what the answer quotes. 
 answer counts as looked at, because it would otherwise be judged again every night,
 and the review lists the captures that were cut under `warnings`.
 
-Names and addresses of people have no place in a report. The reviewer is told not to
-write them down, and an email address that it writes all the same is masked in the
-review and in every report. A name is not, because code cannot tell it from any other
-word. The raw answer of the agent keeps what it wrote.
+Names and addresses of people have no place in a report. The survey and the reviewer
+are told not to write them down. An email address that one of them writes all the same
+is masked in the facts about the account, in the review, and so in every report. A
+name is not, because code cannot tell it from any other word. The raw answers of the
+agents and the quotes behind a fact keep what was written.
 
 `--samples=N` (1–9) runs the review N times over the same packet. A doubt that at
 least half of the reviewers share stands, a criterion gets the majority's score,

@@ -399,8 +399,12 @@ describe("applyPlan", () => {
     type Run = { status: string; checks: object[]; situation?: object; coverage?: object; runnerEvidence?: object };
     type Change = { state: string; body: string };
 
+    /** The plan of a run has every test that it judged. */
+    const planOf = ({ checks }: Run) => checks.map(check => `### ACTIVE — ${(check as { item: string }).item}\nThen: it is there\n`).join("\n");
+
     function planFor(run: Run, flags = {}) {
       writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, ...run });
+      writeFileSync(join(qaDir, "demo-qa-judge-plan.md"), planOf(run));
       return planIssueAction("demo", flags);
     }
 

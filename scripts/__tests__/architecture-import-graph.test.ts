@@ -29,6 +29,7 @@ const CORE_FILES = [
   "judgment.mjs",
   "situation-report.mjs",
   "review-parts.mjs",
+  "mask-email.mjs",
 ].map((name) => `scripts/${name}`);
 const CONFIG_FILES = ["hermes-qa-project-config.mjs", "staging-qa-config.mjs"].map((name) => `scripts/${name}`);
 const NODE_IO_BUILTINS = new Set(["fs", "child_process", "net", "http", "https", "os"]);

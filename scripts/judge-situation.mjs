@@ -13,6 +13,7 @@
  */
 import { UsageError } from "./errors.mjs";
 import { NEVER_REACHED } from "./judge-rules.mjs";
+import { maskEmailAddresses } from "./mask-email.mjs";
 
 /** The check id the survey files its captures under. No test has it. */
 export const SURVEY_CHECK_ID = "situation";
@@ -160,8 +161,7 @@ function asText(value) {
   return ["string", "number", "boolean"].includes(typeof value) ? String(value).replace(/\s+/g, " ").trim() : "";
 }
 
-function asShortText(value) {
-  const text = asText(value);
+function shorten(text) {
   return text.length > MAX_FACT_TEXT ? `${text.slice(0, MAX_FACT_TEXT - 1)}…` : text;
 }
 
@@ -175,16 +175,22 @@ function answersBy(list, keyOf) {
   return answers;
 }
 
-/** @returns {Fact[]} */
+/** @returns {Fact[]} the facts in full, to compare what the agent says about them */
 function readFacts(list, capturesOf) {
   return (Array.isArray(list) ? list : [])
     .map(fact => ({
-      name: asShortText(fact?.name),
-      value: asShortText(fact?.value),
+      name: asText(fact?.name),
+      value: asText(fact?.value),
       quotes: (Array.isArray(fact?.quotes) ? fact.quotes : []).map(asText),
     }))
     .filter(({ name }) => name)
     .map(fact => ({ ...fact, captures: capturesOf(fact.quotes) }));
+}
+
+/** A fact the way other sessions and every report get it: short, and without the address of a person. */
+function toRecord(fact) {
+  const clean = text => shorten(maskEmailAddresses(text));
+  return { ...fact, name: clean(fact.name), value: clean(fact.value) };
 }
 
 /**
@@ -228,10 +234,10 @@ export function decideSituation(raw, { documents, opened, capturesOf }) {
   const facts = claimed.slice(0, MAX_FACTS);
   /** A name the agent gives to two different things, or once to something nobody can see, is no reason. */
   const capturedFact = name => {
-    const [first, ...others] = claimed.filter(fact => fact.name === asShortText(name));
+    const [first, ...others] = claimed.filter(fact => fact.name === asText(name));
     const isSettled = facts.includes(first) && isCaptured(first)
       && others.every(other => isCaptured(other) && other.value === first.value);
-    return isSettled ? first : null;
+    return isSettled ? toRecord(first) : null;
   };
   const documentAnswers = answersBy(raw?.documents, entry => asText(entry?.name).replace(/\.md$/, ""));
   const testAnswers = answersBy(raw?.tests, entry => asText(entry?.id));
@@ -247,7 +253,7 @@ export function decideSituation(raw, { documents, opened, capturesOf }) {
       if (because) reasons.set(test.checkId, because);
     }
   }
-  return { facts, ...splitTests(documents, test => reasons.get(test.checkId)) };
+  return { facts: facts.map(toRecord), ...splitTests(documents, test => reasons.get(test.checkId)) };
 }
 
 /**

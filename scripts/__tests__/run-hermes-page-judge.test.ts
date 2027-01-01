@@ -1201,9 +1201,9 @@ describe("a page whose tests depend on the account", () => {
   });
 
   it("ends without a verdict when the page cannot be read, after trying it in new browsers", async () => {
-    agent(() => ({ page: "blocked", saw: "a login form" }));
+    agent(() => ({ page: "blocked", saw: "a login form for kim@example.com" }));
 
-    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 3, message: expect.stringContaining("a login form") });
+    await expect(main(ARGV)).rejects.toMatchObject({ exitCode: 3, message: expect.stringContaining("a login form for [email address]") });
 
     expect(events.filter(event => event === "survey")).toHaveLength(3);
     expect(events).not.toContain("judge");

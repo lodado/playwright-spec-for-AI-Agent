@@ -56,9 +56,10 @@ codes), `ai-agent-adapter.mjs` (backend selection), `judge-verdict.mjs`,
 `judge-rules.mjs` (the sentences a live page is judged by, for every prompt that
 judges one), `judgment.mjs` (judgment building, rendering and the retry loop),
 `review-parts.mjs` (how a review is divided when its captures do not fit into one prompt),
-`situation-report.mjs` (what every report says about the account), `node-io.mjs` (the one
-`node:fs` / `process.env` port the shells pass to the core modules),
-`agent-output.mjs`, and `qa-evidence.mjs`.
+`situation-report.mjs` (what every report says about the account), `mask-email.mjs`
+(email addresses in what an agent wrote), `node-io.mjs` (the one `node:fs` /
+`process.env` port the shells pass to the core modules), `agent-output.mjs`, and
+`qa-evidence.mjs`.
 
 ## Exit codes
 
