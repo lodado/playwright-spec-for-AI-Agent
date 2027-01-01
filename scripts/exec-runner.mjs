@@ -83,7 +83,23 @@ export function execAdapterCapabilities() {
 }
 
 export const CHECKPOINT_SCRIPT = fileURLToPath(new URL("./qa-checkpoint.mjs", import.meta.url));
-export const UPLOAD_SCRIPT =fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
+export const UPLOAD_SCRIPT = fileURLToPath(new URL("./qa-upload-fixture.mjs", import.meta.url));
+export const READ_DOCUMENT_SCRIPT = fileURLToPath(new URL("./qa-read-document.mjs", import.meta.url));
+
+/** A session either reads spec documents to survey an account, or judges a test that may need a file. */
+function describeBrowserTools({ servesDocuments }) {
+  const second = servesDocuments
+    ? { name: "qa_read_document", usage: `"${READ_DOCUMENT_SCRIPT}" <name>`, prints: "qa_checkpoint prints JSON (evidenceRefs), qa_read_document the text of one document." }
+    : { name: "qa_upload_fixture", usage: `"${UPLOAD_SCRIPT}" <checkId> <full-url> <fixture> [selector]`, prints: "Each prints JSON (evidenceRefs, or an upload receipt)." };
+  return [
+    `## qa_checkpoint and ${second.name} in this run`,
+    `qa_checkpoint is available as a shell command: "${process.execPath}" "${CHECKPOINT_SCRIPT}" <checkId> <full-url>`,
+    `${second.name} is available as a shell command: "${process.execPath}" ${second.usage}`,
+    `${second.prints} Use them wherever the rules below say qa_checkpoint or ${second.name}.`,
+    "",
+    "",
+  ].join("\n");
+}
 
 /**
  * A terminal-only CLI cannot load Hermes's plugin, so it reaches the same
@@ -99,15 +115,7 @@ export function withBrowserTools(query, env, browserTools) {
   childEnv.QA_BROWSER_TOOLS_URL = browserTools.url;
   childEnv.QA_BROWSER_TOOLS_TOKEN = browserTools.token;
   if (browserTools.socket) childEnv.QA_BROWSER_TOOLS_SOCKET = browserTools.socket;
-  const note = [
-    "## qa_checkpoint and qa_upload_fixture in this run",
-    `qa_checkpoint is available as a shell command: "${process.execPath}" "${CHECKPOINT_SCRIPT}" <checkId> <full-url>`,
-    `qa_upload_fixture is available as a shell command: "${process.execPath}" "${UPLOAD_SCRIPT}" <checkId> <full-url> <fixture> [selector]`,
-    "Each prints JSON (evidenceRefs, or an upload receipt). Use them wherever the rules below say qa_checkpoint or qa_upload_fixture.",
-    "",
-    "",
-  ].join("\n");
-  return { query: note + query, env: childEnv };
+  return { query: describeBrowserTools(browserTools) + query, env: childEnv };
 }
 
 export function runExecAgent(

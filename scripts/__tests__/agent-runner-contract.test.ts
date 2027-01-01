@@ -289,6 +289,20 @@ describe("exec adapter", () => {
     expect(spawnOptions.input).not.toContain("tool-token");
   });
 
+  it("to be: names the document command, and no upload, in a session that has documents to read", () => {
+    vi.stubEnv("QA_AGENT_CMD", "codex exec -");
+    spawnSyncMock.mockReturnValue(spawnResult());
+    runExecAgent("survey this account", 5, {
+      browserTools: { url: "http://127.0.0.1:4100/", token: "tool-token", servesDocuments: true },
+    });
+
+    const { input } = spawnSyncMock.mock.calls[0][2];
+    expect(input).toMatch(/qa-checkpoint\.mjs" <checkId> <full-url>/);
+    expect(input).toMatch(/qa-read-document\.mjs" <name>/);
+    expect(input).not.toContain("qa_upload_fixture");
+    expect(input).toContain("survey this account");
+  });
+
   it("to be: never leaks an inherited checkpoint endpoint into a run without browser tools", () => {
     vi.stubEnv("QA_AGENT_CMD", "codex exec -");
     vi.stubEnv("QA_BROWSER_TOOLS_URL", "http://127.0.0.1:4100/");

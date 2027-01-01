@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { chromium, type Browser } from '@playwright/test';
 import { startQaBrowserTools } from '../qa-browser-tools.mjs';
@@ -32,12 +35,12 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function withTools(run: (state: any) => Promise<void>) {
+async function withTools(run: (state: any) => Promise<void>, documents: Array<{ name: string; text: string }> = []) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(origin);
   const session = { context, evidence: { screenshots: [], ariaSnapshots: [], violations: [] } };
-  const tools = await startQaBrowserTools({ session, plannedChecks: checks, allowedOrigins: [origin], evidenceDir: root, label: 'test' });
+  const tools = await startQaBrowserTools({ session, plannedChecks: checks, documents, allowedOrigins: [origin], evidenceDir: root, label: 'test' });
   const call = async (body: object, headers: object = {}) => fetch(tools.url, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tools.token}`, ...headers }, body: JSON.stringify(body),
   });
@@ -148,6 +151,35 @@ it('to be: a second server on one browser keeps the first one\'s files and lists
     expect(tools.ownEvidence).toMatchObject({ checkpoints: [first], uploads: [{ receiptId: 'upload_1' }] });
   } finally { await again.close(); }
 }));
+
+const DOCUMENTS = [{ name: 'basic', text: '# basic\nGiven: the plan is "Basic"\n' }, { name: 'enterprise', text: '# enterprise\n' }];
+
+it.each(['basic', 'basic.md'])('to be: the document named %s, and on record which ones the agent opened', async name => withTools(async ({ tools, call }) => {
+  const first = await call({ action: 'read', document: name });
+  await call({ action: 'read', document: name });
+  expect(await first.json()).toEqual(DOCUMENTS[0]);
+  expect(tools.ownEvidence.documents).toEqual(['basic']);
+}, DOCUMENTS));
+
+it.each([['a name that is not on the list', 'pro'], ['a file path', '../basic'], ['another file', '/etc/passwd'], ['no name', undefined]])(
+  'to be: %s refused, with the names it may use', async (_case, document) => withTools(async ({ tools, call }) => {
+    const response = await call({ action: 'read', document });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/basic, enterprise/);
+    expect(tools.ownEvidence.documents).toEqual([]);
+  }, DOCUMENTS));
+
+it('to be: no document to read in a session that judges a test', async () => withTools(async ({ call }) => {
+  expect((await call({ action: 'read', document: 'basic' })).status).toBe(400);
+}));
+
+it('to be: the shell command prints a document as its plain text', async () => withTools(async ({ tools }) => {
+  const script = fileURLToPath(new URL('../qa-read-document.mjs', import.meta.url));
+  const env = { ...process.env, QA_BROWSER_TOOLS_URL: tools.url, QA_BROWSER_TOOLS_TOKEN: tools.token };
+  const { stdout } = await promisify(execFile)(process.execPath, [script, 'basic'], { env });
+  expect(stdout).toBe('# basic\nGiven: the plan is "Basic"\n\n');
+  await expect(promisify(execFile)(process.execPath, [script, 'pro'], { env })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('basic, enterprise') });
+}, DOCUMENTS));
 
 it('to be: a sandboxed shell command reaches the server through a file when it has no network', async () => {
   const server = createServer((req, res) => res.end(JSON.stringify({ host: req.headers.host })));

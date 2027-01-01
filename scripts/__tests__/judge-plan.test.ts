@@ -4,6 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { buildJudgePlan, decideAuthMode, prepareJudgePlan } from "../judge-plan.mjs";
 import { UsageError } from "../errors.mjs";
+import { scopeToChecks } from "../judge-situation.mjs";
+import { buildBrowseChecklist } from "../spec-annotation-reader.mjs";
 
 const spec = {
   scenarios: [
@@ -36,13 +38,26 @@ const readOnlySpec = {
   ],
 };
 
+/** One document per scenario, as `spec-doc` writes them for specs with one describe each. */
+function documentsOf(definition: any) {
+  const checks = buildBrowseChecklist(definition);
+  return [...new Set(checks.map((check: any) => check.scenarioId))].map(id => ({
+    name: String(id).toLowerCase(),
+    readWhen: `The account is in the state ${id}.`,
+    tests: checks
+      .filter((check: any) => check.scenarioId === id)
+      .map(({ checkId, scenarioId, title }: any) => ({ checkId, scenarioId, title, context: [], given: "" })),
+  }));
+}
+
 function makePorts(resolved: unknown, calls: Record<string, unknown[]> = {}) {
   return {
     resolveSpecForJudge: () => resolved,
-    readSpecDocument: () => ({
-      source: "dashboard.qa-spec.md",
+    readSpecDocuments: (_page: string, definition: unknown) => ({
+      source: "dashboard.qa-spec",
       hash: "sha256:doc",
       planFor: (checkIds: string[]) => checkIds.map(id => `BLOCK ${id}`).join("\n"),
+      documents: documentsOf(definition),
     }),
     buildStagingLogin: () => ({ loginUrl: "https://stage.example.com/login", email: "qa@example.com", password: "pw" }),
     buildUploadFixturesPayload: () => ({ defaults: {} }),
@@ -78,7 +93,6 @@ function baseInputs(overrides: Record<string, unknown> = {}) {
     config: { email: "qa@example.com", password: "pw" },
     adapter: { capabilities: { supportsMaxTurns: true } },
     preauthenticated: false,
-    accountState: null,
     turnBudgetOverride: 40,
     ...overrides,
   };
@@ -93,7 +107,7 @@ describe("prepareJudgePlan as a spec artifact that matches the spec files", () =
       specHash: RAW_HASH,
       specPath: "/p/spec.json",
       specDocHash: "sha256:doc",
-      planSource: "dashboard.qa-spec.md",
+      planSource: "dashboard.qa-spec",
     });
     expect(result.planMarkdown.split("\n")[0]).toBe(`<!-- specHash: ${RAW_HASH} -->`);
   });
@@ -121,7 +135,7 @@ describe("prepareJudgePlan as a spec document that does not match the tests", ()
   it("to be the document's own refusal, with no query built for an agent", () => {
     const calls: Record<string, unknown[]> = {};
     const refusal = new UsageError("The spec document does not match the tests");
-    const ports = { ...makePorts(resolvedSpec(spec), calls), readSpecDocument: () => { throw refusal; } };
+    const ports = { ...makePorts(resolvedSpec(spec), calls), readSpecDocuments: () => { throw refusal; } };
 
     expect(() => prepareJudgePlan(baseInputs(), ports)).toThrow(refusal);
     expect(calls.query).toBeUndefined();
@@ -148,7 +162,23 @@ describe("buildJudgePlan as a small live spec with a read-write check", () => {
       ["Upgrade banner", "SCN_TRIAL", "b.spec.ts", "executable-readonly"],
     ]);
     expect(new Set(plan.plannedChecks.map((check: any) => check.checkId)).size).toBe(3);
-    expect(plan.notApplicable).toEqual([]);
+    expect(plan.situation.leftOut).toEqual([]);
+  });
+
+  it("to be the titles around a test as its author wrote them, since they may state its precondition", () => {
+    const [scenario, ...scenarios] = spec.scenarios;
+    const [open, ...tests] = scenario.tests;
+    const described = { scenarios: [{ ...scenario, tests: [{ ...open, context: ["as is: a draft is open"] }, ...tests] }, ...scenarios] };
+    const { plan } = prepareJudgePlan(baseInputs(), makePorts(resolvedSpec(described)));
+
+    expect(plan?.plannedChecks[0].context).toEqual(["as is: a draft is open"]);
+    expect(plan?.plannedChecks[1]).not.toHaveProperty("context");
+  });
+
+  it("to be every document of the page with its tests, for the survey to choose from", () => {
+    const { plan } = buildJudgePlan({ ...baseInputs(), resolved } as never, makePorts(resolved));
+
+    expect(plan.documents).toEqual(documentsOf(spec));
   });
 
   it("to be one AI session per check, each shown its own block and no other", () => {
@@ -179,20 +209,67 @@ describe("buildJudgePlan as a small live spec with a read-write check", () => {
   });
 });
 
-describe("buildJudgePlan as an account whose state is settled", () => {
-  const [active, trial] = spec.scenarios;
-  const secondFile = { ...active, sourceFile: "c.spec.ts", tests: [{ title: "Export", liveRunPolicy: "executable-readonly", stagingMode: "live" }] };
-  const resolved = resolvedSpec({ scenarios: [active, trial, secondFile] });
-  const planFor = (accountState: string) => buildJudgePlan({ ...baseInputs({ accountState }), resolved } as never, makePorts(resolved)).plan;
+describe("buildJudgePlan as a run that settled which tests fit the account", () => {
+  const PLAN_FACT = { name: "plan", value: "Trial", quotes: ["Trial plan"], captures: ["/e/account.yaml"] };
+  const resolved = resolvedSpec(spec);
+  const settle = (items: string[]) => scopeToChecks(
+    documentsOf(spec),
+    buildBrowseChecklist(spec).filter((check: any) => items.includes(check.title)).map((check: any) => check.checkId),
+    PLAN_FACT,
+  );
+  const planFor = (items: string[], calls: Record<string, any[]> = {}) => {
+    const situation = { ...settle(items), facts: [PLAN_FACT] };
+    return { situation, ...buildJudgePlan({ ...baseInputs({ situation }), resolved } as never, makePorts(resolved, calls)) };
+  };
 
-  it("to be the tests of every spec file that covers the state, and the other states by name", () => {
-    const plan = planFor("SCN_ACTIVE");
+  it("to be one session for each of those tests, whichever documents they are in, and the record that settled it", () => {
+    const { plan, situation } = planFor(["Save a draft", "Upgrade banner"]);
 
-    expect(plan.plannedChecks.map((check: { item: string }) => check.item)).toEqual(["Open the page", "Save a draft", "Export"]);
-    expect(plan.notApplicable).toEqual(["SCN_TRIAL"]);
+    expect(plan.plannedChecks.map((check: { item: string }) => check.item)).toEqual(["Save a draft", "Upgrade banner"]);
+    expect(plan.sessions).toHaveLength(2);
+    expect(plan.situation).toBe(situation);
   });
 
-  it("to be a usage error for a state no test is for, instead of a run without its tests", () => {
+  it("to be read-only once no test that may write is left", () => {
+    expect(planFor(["Save a draft"]).plan.readOnly).toBe(false);
+    expect(planFor(["Open the page", "Upgrade banner"]).plan.readOnly).toBe(true);
+  });
+
+  it("to be the facts of the account in every session's prompt", () => {
+    const calls: Record<string, any[]> = {};
+
+    planFor(["Open the page", "Upgrade banner"], calls);
+
+    expect(calls.query.map(({ facts }) => facts)).toEqual([[PLAN_FACT], [PLAN_FACT]]);
+  });
+
+  it("to be no session at all when no test fits, with every test on record as left out", () => {
+    const { plan, planMarkdown } = planFor([]);
+
+    expect(plan).toMatchObject({ sessions: [], plannedChecks: [], readOnly: true });
+    expect(plan.situation.leftOut.map(({ item }: { item: string }) => item)).toEqual(["Open the page", "Save a draft", "Upgrade banner"]);
+    expect(planMarkdown).not.toContain("BLOCK");
+  });
+});
+
+describe("buildJudgePlan as a person who names the account state", () => {
+  const [active, trial] = spec.scenarios;
+  const secondFile = { ...active, sourceFile: "c.spec.ts", tests: [{ title: "Export", liveRunPolicy: "executable-readonly", stagingMode: "live" }] };
+  const alwaysRun = { ...trial, scenarioId: "SCN_FOOTER", sourceFile: "d.spec.ts", alwaysRun: true, tests: [{ ...trial.tests[0], title: "Footer" }] };
+  const neverLive = { ...trial, scenarioId: "SCN_LEGACY", sourceFile: "e.spec.ts", liveSkip: true };
+  const resolved = resolvedSpec({ scenarios: [active, trial, secondFile, alwaysRun, neverLive] });
+  const planFor = (state: string) => buildJudgePlan({ ...baseInputs({ state }), resolved } as never, makePorts(resolved)).plan;
+
+  it("to be the tests of every spec file that covers the state and the always-run ones, and the flag as the reason for the rest", () => {
+    const plan = planFor("SCN_ACTIVE");
+
+    expect(plan.plannedChecks.map((check: { item: string }) => check.item)).toEqual(["Open the page", "Save a draft", "Export", "Footer"]);
+    expect(plan.situation.leftOut.map(({ item, because }: any) => [item, because])).toEqual([
+      ["Upgrade banner", { name: "--state", value: "SCN_ACTIVE", quotes: [], captures: [] }],
+    ]);
+  });
+
+  it("to be a usage error for a state no test is for, which names only the states a person can choose", () => {
     expect(() => planFor("SCN_ACTVE")).toThrow(
       expect.objectContaining({ exitCode: 2, message: expect.stringContaining('"SCN_ACTVE"'), hint: "Use one of: SCN_ACTIVE, SCN_TRIAL." }),
     );
@@ -205,7 +282,7 @@ describe("buildJudgePlan as a spec document with a test nobody wrote sentences f
     const ports = makePorts(resolved);
     const firstCheck = (unwritten: string[]) => buildJudgePlan(
       { ...baseInputs(), resolved } as never,
-      { ...ports, readSpecDocument: () => ({ ...ports.readSpecDocument(), unwritten }) },
+      { ...ports, readSpecDocuments: (page: string, definition: unknown) => ({ ...ports.readSpecDocuments(page, definition), unwritten }) },
     ).plan.plannedChecks[0];
 
     const written = firstCheck([]);
@@ -216,13 +293,12 @@ describe("buildJudgePlan as a spec document with a test nobody wrote sentences f
 });
 
 describe("buildJudgePlan as a page with nothing to check", () => {
-  it("to be one session with no planned check, so the run still reports the empty plan", () => {
+  it("to be no session, because no answer could show that the page works", () => {
     const resolved = resolvedSpec({ scenarios: [] });
 
     const { plan } = buildJudgePlan({ ...baseInputs(), resolved } as never, makePorts(resolved));
 
-    expect(plan.plannedChecks).toEqual([]);
-    expect(plan.sessions.map((session: any) => session.plannedChecks)).toEqual([[]]);
+    expect(plan).toMatchObject({ plannedChecks: [], sessions: [], documents: [] });
   });
 });
 
@@ -246,18 +322,6 @@ describe("buildJudgePlan as a run on a pre-authenticated browser", () => {
     expect(plan.stagingLogin.email).toBe("");
     expect(plan.stagingLogin.password).toBe("");
     expect((calls.document[0] as any).stagingLogin.email).toBe("");
-  });
-});
-
-describe("buildJudgePlan as a run settled in one account state", () => {
-  it("to be only that state's checks, with the other scenarios listed as not applicable", () => {
-    const resolved = resolvedSpec(spec);
-
-    const { plan } = buildJudgePlan({ ...baseInputs({ accountState: "SCN_TRIAL" }), resolved } as never, makePorts(resolved));
-
-    expect(plan.plannedChecks.map((check: any) => check.item)).toEqual(["Upgrade banner"]);
-    expect(plan.sessions).toHaveLength(1);
-    expect(plan.notApplicable).toEqual(["SCN_ACTIVE"]);
   });
 });
 

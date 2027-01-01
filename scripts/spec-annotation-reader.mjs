@@ -635,6 +635,20 @@ export function checkIdentity(scenario, test) {
   return hashJson(identity).replace("sha256:", "chk_").slice(0, 20);
 }
 
+/** The spec cut down to the given checks, scenarios left empty dropped. */
+export function narrowSpecTo(spec, checkIds) {
+  const wanted = new Set(checkIds);
+  return {
+    ...spec,
+    scenarios: (spec?.scenarios ?? [])
+      .map(scenario => ({
+        ...scenario,
+        tests: scenario.tests.filter(test => wanted.has(checkIdentity(scenario, test))),
+      }))
+      .filter(scenario => scenario.tests.length > 0),
+  };
+}
+
 /** Flat checklist for Hermes browse — includes always-run scenarios regardless of plan. */
 export function buildBrowseChecklist(spec) {
   const alwaysRunIds = new Set(

@@ -3,7 +3,8 @@
  *
  * Exit codes are part of the CLI contract — CI can branch on them:
  *   0 judged green (pass, or nothing to judge)
- *   1 verdict failure — the product under test was judged `fail`
+ *   1 verdict failure — the product under test was judged `fail`, or the review
+ *     does not stand behind the verdict
  *   2 usage — wrong flags, missing --page, unusable config
  *   3 environment — agent CLI/model/credentials/staging missing or unreachable
  *   4 agent output — the adapter ran but returned output we cannot use

@@ -199,36 +199,91 @@ function resolveEvidenceRefs(check, runnerEvidence, {
     // another moment than the one described. Not every quote must match:
     // details also quote what was absent ("검수 필요" rather than "실패").
     const citedAria = [...cited].filter(file => ARIA_EXTENSIONS.test(file));
-    const patterns = quotePatterns(check?.detail).filter(({ quote }) => quote.length >= 2);
-    if (citedAria.length && patterns.length) {
+    const quotes = quotesIn(check?.detail).filter(isLongEnough);
+    if (citedAria.length && quotes.length) {
       const text = citedAria.map(file => readAria(file, { ariaCache, readText, fileExists }) ?? "").join("\n");
-      if (!patterns.some(({ pattern }) => pattern.test(text))) return [];
+      if (!quotes.some(quote => quotePattern(quote).test(text))) return [];
     }
     return [...cited];
   }
 
-  const patterns = quotePatterns(check?.detail);
-  if (!patterns.length || patterns.some(({ quote }) => quote.length < 2)) return [];
+  const quotes = quotesIn(check?.detail);
+  if (!quotes.length || !quotes.every(isLongEnough)) return [];
   for (const file of Array.isArray(runnerEvidence?.ariaSnapshots) ? runnerEvidence.ariaSnapshots : []) {
     if (!artifacts.includes(file)) continue;
     const snapshot = readAria(file, { ariaCache, readText, fileExists });
-    if (snapshot !== null && patterns.every(({ pattern }) => pattern.test(snapshot))) return [file];
+    if (snapshot !== null && quotes.every(quote => quotePattern(quote).test(snapshot))) return [file];
   }
   return [];
 }
 
+/** An ARIA snapshot without link addresses. A link to another plan says nothing about this one. */
+function withoutAddresses(aria) {
+  return aria.replace(/^\s*- \/url:.*$/gm, "");
+}
+
+/** What a user reads in an ARIA snapshot: without the roles and states it names things by. */
+function screenText(aria) {
+  return withoutAddresses(aria)
+    .replace(/^(\s*- ['"]?)[a-z]+(?=[ :'"]|$)/gm, "$1")
+    .replace(/(?: \[[a-z]+(?:=[^\]\s]*)?\])+(?=['"]?(?::|$))/gm, "");
+}
+
+/** A named thing in the snapshot's own notation, such as `switch "Auto-renew" [checked]`. Its state is on the screen too. */
+function isSnapshotNode(quote) {
+  return /^[a-z]+ "[^"]+"/.test(quote);
+}
+
+/**
+ * The captures behind a claim that quotes the screen, or none unless every quote
+ * is on one of them. The quotes of one claim may come from different pages, and a
+ * short one is on several: "Basic" is a plan for sale on one page and the account's
+ * plan on the next. Code cannot tell which is meant, so it names them all.
+ *
+ * @param {string[]} quotes
+ * @param {string[]} files the runner's captures; only the text ones can show a quote
+ * @param {{ fileExists: (path: string) => boolean, readText: (path: string) => string }} io
+ * @returns {string[]}
+ */
+export function findCapturesOf(quotes, files, { fileExists, readText }) {
+  const texts = files.filter(file => ARIA_EXTENSIONS.test(file));
+  const reading = simplify => ({ ariaCache: new Map(), fileExists, readText: file => simplify(readText(file)) });
+  const [screen, nodes] = [reading(screenText), reading(withoutAddresses)];
+  const captures = quotes.map(quote => {
+    if (!isLongEnough(quote)) return [];
+    const pattern = quotePattern(quote);
+    return texts.filter(file => pattern.test(readAria(file, isSnapshotNode(quote) ? nodes : screen) ?? ""));
+  });
+  return captures.every(shown => shown.length > 0) ? [...new Set(captures.flat())] : [];
+}
+
+/** Where a capture shows each of the quotes first. One that it does not show has no place. */
+export function findPlacesOf(quotes, text) {
+  return quotes.filter(isLongEnough).map(quote => text.search(quotePattern(quote))).filter(place => place >= 0);
+}
+
 const ARIA_EXTENSIONS = /\.(ya?ml|txt)$/i;
 
-function quotePatterns(detail) {
+/** One character is on every screen. */
+function isLongEnough(quote) {
+  return quote.length >= 2;
+}
+
+/** What a text quotes from the screen. */
+export function quotesIn(detail) {
   return [...String(detail ?? "").matchAll(/"([^"\n]*)"|'([^'\n]*)'|“([^”\n]*)”/g)]
-    .map(match => (match[1] ?? match[2] ?? match[3]).replace(/\s+/g, " ").trim())
-    .map(quote => ({
-      quote,
-      pattern: new RegExp(
-        "(^|[^\\p{L}\\p{N}_])" + quote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[^\\p{L}\\p{N}_])",
-        "u"
-      ),
-    }));
+    .map(match => (match[1] ?? match[2] ?? match[3]).replace(/\s+/g, " ").trim());
+}
+
+/**
+ * Whole words only, so that `Pro` is not found in `Product`. One word may be cut: an
+ * agent that leaves a name out, as it is told to, quotes "minsu님은 Heron 요금제를 쓰고
+ * 있어요" from the Korean honorific on, which is written as part of the name.
+ */
+function quotePattern(quote) {
+  const startsBehindName = /^님\S* \S/.test(quote);
+  const words = quote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+");
+  return new RegExp(`${startsBehindName ? "" : "(^|[^\\p{L}\\p{N}_])"}${words}(?=$|[^\\p{L}\\p{N}_])`, "u");
 }
 
 function readAria(file, { ariaCache, readText, fileExists }) {
@@ -343,7 +398,7 @@ export function isReadOnlyPlan(checklist = []) {
   return !checklist.some(test => MUTATING_POLICIES.has(test?.liveRunPolicy));
 }
 
-function dedupeViolations(violations = []) {
+export function dedupeViolations(violations = []) {
   const seen = new Set();
   const unique = [];
   for (const violation of violations) {
@@ -436,7 +491,7 @@ export function analyzeHarViolations(
  * Any other kind (capture-failed, route-error) is recorded but does not move
  * the verdict: a missing screenshot is not a product signal.
  */
-function violationFloor(kind) {
+export function violationFloor(kind) {
   if (kind === "off-origin-navigation") return "fail";
   if (
     kind === "unexpected-mutation" ||
@@ -460,10 +515,12 @@ function deriveCause({ status, declared, checks, violations }) {
   }
   const raw = typeof declared === "string" ? declared.trim().toUpperCase() : "";
   if (CAUSES.includes(raw) && raw !== "NONE") return raw;
-  for (const cause of CAUSE_PRIORITY) {
-    if (checks.some(check => check.cause === cause)) return cause;
-  }
-  return "HARNESS_DEFECT";
+  return worstCause(checks);
+}
+
+/** The cause that matters most among the checks. A run nobody can explain is the harness's own fault. */
+export function worstCause(checks) {
+  return CAUSE_PRIORITY.find(cause => checks.some(check => check.cause === cause)) ?? "HARNESS_DEFECT";
 }
 
 /**
@@ -499,6 +556,11 @@ function deriveCause({ status, declared, checks, violations }) {
 export function normalizeBrowseDecision(raw = {}, options) {
   const { plannedChecks = [], runnerEvidence = null, ...rest } = options;
   return decideSessions([{ raw, plannedChecks, runnerEvidence }], { ...rest, planRequired: false });
+}
+
+/** What the agent wrote, or "" when it gave no text. */
+function textOf(value) {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 /**
@@ -551,7 +613,7 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
       // There was no question to answer, so no answer but a failure counts.
       if (result === "pass") demotedFrom = "pass";
       result = "manual_review";
-      floorNotes.push(`"${item}" has no sentences in the spec document to judge it by`);
+      floorNotes.push(`"${item}" has no sentences in the spec documents to judge it by`);
     } else if (result === "pass") {
       if (confidence === "low") {
         result = "manual_review";
@@ -578,11 +640,15 @@ function normalizeSessionChecks({ raw, plannedChecks = [], runnerEvidence = null
       floorNotes.push(`"${item}" was called not applicable without citing concrete evidence`);
     }
 
+    const promise = textOf(check?.promise);
+    const note = textOf(check?.note);
     return {
       ...(checkId ? { checkId } : {}),
       item,
+      ...(promise ? { promise } : {}),
       detail,
       result,
+      ...(note ? { note } : {}),
       confidence,
       cause: normalizeCause(check?.cause, { result }),
       evidenceRefs: evidenceRefs.length ? evidenceRefs : checkpointRefs,
@@ -608,7 +674,8 @@ function isNotApplicable({ raw, checks }) {
 
 /**
  * The verdict of a run from all of its AI sessions. It is the worst of what the
- * sessions claim and what their checks show; no session can raise it.
+ * sessions claim and what their checks show; no session can raise it. A run
+ * whose tests are all for other accounts had none, and is never a pass.
  *
  * @param {Array<{ raw?: any, plannedChecks?: PlannedCheck[], runnerEvidence?: any }>} sessions
  * @param {{ violations?: Array<{ kind: string, detail?: string }>,
@@ -647,7 +714,7 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
   // must never report green — same principle as pytest exit code 5 / Playwright
   // "no tests found".
   const idle = counted.filter(report => report.checks.every(check => check.result === "skip"));
-  if (idle.length === counted.length) floorNotes.push("no check was executed");
+  if (idle.length && idle.length === counted.length) floorNotes.push("no check was executed");
   else if (idle.length) floorNotes.push(`not executed: ${idle.map(plannedNames).join(", ")}`);
   let derived = checks.some(check => check.result === "fail")
     ? "fail"
@@ -657,7 +724,7 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
 
   if (planRequired && plannedChecks.length === 0) {
     derived = worst(derived, "manual_review");
-    floorNotes.push("the plan has no test, so nothing the agent reports can show the page works");
+    floorNotes.push("the plan has no test, so nothing shows that the page works");
   }
   if (coverage.missing.length > 0) {
     derived = worst(derived, "manual_review");
@@ -683,7 +750,7 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
   // A top-level skip, a missing status or any other string is not a verdict the
   // agent gave: it claims manual_review, so it can never end as a pass.
   const claimOf = ({ raw }) => (STATUSES.has(raw.status) ? raw.status : "manual_review");
-  const claim = counted.map(claimOf).reduce(worst);
+  const claim = sessions.length ? counted.map(claimOf).reduce(worst) : "manual_review";
   for (const { raw } of counted) {
     if (STATUSES.has(raw.status)) continue;
     floorNotes.push(
@@ -698,19 +765,24 @@ export function decideSessions(sessions, { violations = [], fileExists, readText
   }
 
   // The sessions that gave the final status explain it; when the checks alone
-  // lowered the run, any counted session may.
+  // lowered the run, any counted session may. Without one test that applies, the
+  // gap is in the documents: none of them describes this account.
   const deciding = counted.filter(report => claimOf(report) === status);
-  const declared = CAUSE_PRIORITY.find(cause =>
-    (deciding.length ? deciding : counted).some(({ raw }) => normalizeCause(raw.cause, { result: "skip" }) === cause)
-  );
-  const summary = joinSessionTexts(reports, raw => raw.summary ?? "Hermes QA judgment completed.");
+  const declared = applicable.length
+    ? CAUSE_PRIORITY.find(cause =>
+        (deciding.length ? deciding : counted).some(({ raw }) => normalizeCause(raw.cause, { result: "skip" }) === cause)
+      )
+    : "SPEC_GAP";
+  const summary = sessions.length
+    ? joinSessionTexts(reports, raw => raw.summary ?? "Hermes QA judgment completed.")
+    : "No test was judged.";
   const agentMetas = reports.map(report => report.raw.agentMeta).filter(Boolean);
   return {
     status,
     cause: deriveCause({
       status,
       declared,
-      checks,
+      checks: counted.flatMap(report => report.checks),
       violations: uniqueViolations,
     }),
     summary: floorNotes.length

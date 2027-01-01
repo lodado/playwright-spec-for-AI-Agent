@@ -19,12 +19,12 @@ const CLI_FLAGS = [
   [
     "--expected-plan=",
     "STAGING_QA_EXPECTED_PLAN",
-    "Optional override: expected plan label for Hermes (default: infer from evidence)",
+    "Accepted, but without effect: the run reads the account itself",
   ],
   [
     "--expected-account-state=",
     "STAGING_QA_EXPECTED_ACCOUNT_STATE",
-    "Optional override: expected @qa-scenario account state (default: infer from evidence)",
+    "The @qa-scenario account state this page is meant to be tested in",
   ],
   [
     "--expected-subscription-status=",
@@ -34,7 +34,7 @@ const CLI_FLAGS = [
   [
     "--account-notes=",
     "STAGING_QA_ACCOUNT_NOTES",
-    "Free-form QA account notes for Hermes",
+    "Accepted, but without effect: no prompt has it",
   ],
 ];
 

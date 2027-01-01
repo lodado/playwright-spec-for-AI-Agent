@@ -70,10 +70,10 @@ describe("installEphemeralHermesBrowserTools", () => {
       );
       expect(config).toContain("- qa-browser-tools");
       expect(config).toContain("disabled: []");
-      expect(manifest).toContain("qa_checkpoint");
-      expect(manifest).toContain("qa_upload_fixture");
-      expect(source).toContain('name="qa_checkpoint"');
-      expect(source).toContain('name="qa_upload_fixture"');
+      for (const tool of ["qa_checkpoint", "qa_upload_fixture", "qa_read_document"]) {
+        expect(manifest).toContain(tool);
+        expect(source).toContain(`name="${tool}"`);
+      }
       expect(source).not.toContain("test-secret-token");
       expect(source).not.toContain("127.0.0.1:4319");
     } finally {

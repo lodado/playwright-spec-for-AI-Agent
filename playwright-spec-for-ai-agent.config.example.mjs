@@ -29,11 +29,13 @@ export default defineConfig({
     baseUrl: "https://staging.example.com",
     loginPath: "/login",
     authRequired: true,
-    // De-branded name for the @qa-scenario account state to judge against.
-    // The old key `expectedSubscriptionStatus` still works.
-    expectedAccountState: "INACTIVE",
-    expectedPlan: "BASIC",
-    accountNotes: "QA account on staging — do not mutate billing",
+    // Optional: the page that shows which plan the QA account has. Without it,
+    // the run looks for one by following links.
+    accountPath: "/settings/billing",
+    // Optional: the @qa-scenario account state the pages are meant to be tested
+    // in. A run that reads the account exits 3 when it is no longer in it. Leave
+    // it out to judge whatever account is signed in.
+    // expectedAccountState: "INACTIVE",
     // Origins the run may navigate to. Defaults to the baseUrl origin;
     // set `false` to disable origin pinning entirely.
     allowedOrigins: ["https://staging.example.com"],
@@ -93,13 +95,14 @@ export default defineConfig({
     },
   },
 
-  /** Optional side effects after a stage lands. Both receive the artifact. */
+  /** Optional side effects after a stage lands. */
   hooks: {
-    onJudgment: judgment => {
-      console.log(`[qa] ${judgment.page}: ${judgment.status}`);
+    onJudgment: ({ page, judgment }) => {
+      console.log(`[qa] ${page}: ${judgment.status}`);
     },
-    onReview: review => {
-      console.log(`[qa] review: ${review.status}`);
+    // `judgment` is the one after the review, which can only be lower.
+    onReview: ({ page, review, judgment }) => {
+      console.log(`[qa] ${page} review: ${review.overallReview}, verdict ${judgment.status}`);
     },
   },
 });

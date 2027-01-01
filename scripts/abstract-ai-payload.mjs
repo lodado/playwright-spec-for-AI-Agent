@@ -11,6 +11,7 @@
  * which scenario, which policy, which upload fixtures), and the plan has to be
  * written against that contract rather than against a guess at it.
  */
+import { parseSections } from "./normalize-abstracted-spec.mjs";
 import { testBody } from "./qa-spec-doc.mjs";
 import { isLiveSkippedTest } from "./spec-live-filter.mjs";
 
@@ -54,4 +55,26 @@ export function buildGwtPromptSpec(spec, sources = {}) {
       })),
     })),
   };
+}
+
+/**
+ * The documents whose `Read when` line the agent has to write, each with all of
+ * its tests. A test that is being written travels with its code in the spec; the
+ * others bring the precondition their block already states.
+ *
+ * @param {ReturnType<typeof import("./qa-spec-doc-set.mjs").compareSpecDocs>} comparison
+ * @param {ReturnType<typeof import("./qa-spec-doc-set.mjs").planSpecDocUpdate>} update
+ */
+export function buildDocumentsPayload({ entries }, { lines, write }) {
+  const writing = new Set(write.map(test => test.checkId));
+  const blocks = new Map(entries.map(({ test, block }) => [test.checkId, block]));
+  return lines.map(({ id, name, readWhen, tests }) => ({
+    id,
+    name,
+    readWhen,
+    tests: tests.map(test => ({
+      title: `${test.scenarioId} — ${[...test.context, test.title].join(" > ")}`,
+      ...(writing.has(test.checkId) ? {} : { given: parseSections(blocks.get(test.checkId).body.split("\n")).given }),
+    })),
+  }));
 }

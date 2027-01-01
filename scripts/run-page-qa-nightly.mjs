@@ -11,9 +11,10 @@
  *      environment failure in `judge` must not be overwritten by a Slack
  *      failure — a nightly that reports the wrong failure class pages the
  *      wrong person.
- *   2. The two agent stages are skipped when their inputs provably did not
- *      change (same spec hash, same staging build with a passing verdict).
- *      Every night's full agent run is the single largest cost here.
+ *   2. A night that has nothing new to judge costs next to nothing. nightly
+ *      tells `judge` that staging still runs the build of the last verdict, and
+ *      `judge` keeps a pass that still answers for the account. A full agent
+ *      run every night is the single largest cost here.
  *
  * Usage:
  *   npx playwright-spec-for-ai-agent nightly --page=pricing --with-slack
@@ -25,11 +26,11 @@
  *   --all                every page in the project config
  *   --target-path=       optional when targetPaths / pages.*.targetPath is set
  *   --with-slack         post Slack on fail/manual_review
- *   --review-on=         always | fail (default) | never
- *   --force-abstract     update the page's spec document before judging
- *   --force-judge        judge even when staging is on an already-passed build
+ *   --review-on=         always (default) | fail | never
+ *   --force-abstract     update the page's spec documents before judging
+ *   --force-judge        new verdict even when staging runs the build of the last one
  *   --with-issues        file/close a GitHub issue per page that needs action
- *   --skip-abstract-ai   never write a spec document, even when the page has none
+ *   --skip-abstract-ai   never write spec documents, even when the page has none
  *   --skip-review        alias of --review-on=never
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -41,9 +42,11 @@ import {
   listConfiguredPages,
   resolveJudgeTarget,
 } from "./hermes-qa-project-config.mjs";
-import { artifactPaths, ensureProjectConfig, resolveSpecDocPath } from "./page-qa-paths.mjs";
-import { hashSpecDoc } from "./qa-spec-doc.mjs";
+import { artifactPaths, ensureProjectConfig, resolveSpecDocsDir } from "./page-qa-paths.mjs";
+import { loadSpecDocs } from "./qa-spec-artifacts.mjs";
+import { hashSpecDocs } from "./qa-spec-doc-set.mjs";
 import { readArtifact } from "./artifact-schema.mjs";
+import { reviewOf } from "./judgment.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 import { appendRunEvent, findLast } from "./qa-run-ledger.mjs";
 import { ledgerIo } from "./node-io.mjs";
@@ -93,10 +96,10 @@ Options:
   --target-path=<path> Staging URL path (single page only; config wins otherwise)
   --with-slack         Post to Slack on fail/manual_review
   --with-issues        File/close a GitHub issue per page that needs action
-  --review-on=<mode>   always | fail (default) | never
-  --force-abstract     Update the page's spec document before judging
-  --force-judge        Judge even when staging reports an already-passed build
-  --skip-abstract-ai   Never write a spec document, even when the page has none
+  --review-on=<mode>   always (default) | fail | never
+  --force-abstract     Update the page's spec documents before judging
+  --force-judge        New verdict even when staging runs the build of the last one
+  --skip-abstract-ai   Never write spec documents, even when the page has none
   --skip-review        Alias of --review-on=never
   --config=<path>      Project config file
   --project-root=<dir> Project root directory
@@ -137,7 +140,7 @@ export function worstExitCode(codes) {
 export function parseReviewOn(argv = []) {
   if (argv.includes("--skip-review")) return "never";
   const arg = argv.find(item => item.startsWith("--review-on="));
-  if (!arg) return "fail";
+  if (!arg) return "always";
   const mode = arg.slice("--review-on=".length).trim();
   if (!REVIEW_MODES.includes(mode)) {
     throw new UsageError(`Unknown --review-on=${mode}.`, {
@@ -254,12 +257,6 @@ function readSpecHash(paths) {
   return spec ? hashSpecDefinition(spec) : null;
 }
 
-/** What the page's spec document says now, or null when the page has none. */
-function readSpecDocHash(page) {
-  const path = resolveSpecDocPath(page);
-  return existsSync(path) ? hashSpecDoc(readFileSync(path, "utf8")) : null;
-}
-
 /** First recognisable build identifier in a version endpoint's response. */
 export function extractBuildId(payload) {
   if (payload == null) return null;
@@ -308,48 +305,35 @@ function recordDeployEvent(paths, page, event) {
   appendRunEvent(paths.runsLedger, { kind: "deploy", page, ...event }, { io: ledgerIo });
 }
 
+function readJudgment(paths) {
+  return readJsonArtifact(paths.hermesJudgmentJson, "judgment");
+}
+
 /**
- * Judge only what could have changed: a staging build that already passed with
- * this exact spec has nothing new to say.
+ * The build staging runs, and whether the last verdict here is about that same
+ * build. Null when nobody can tell.
  */
-async function deployGate(page, paths, specHash, ctx) {
+async function readBuild(page, paths, ctx) {
   const versionUrl = getStagingVersionUrl(page);
-  if (!versionUrl) return { skip: false, reason: "" };
+  const buildId = versionUrl ? await fetchBuildId(versionUrl, ctx.fetchImpl) : null;
+  if (!buildId) return null;
 
-  const buildId = await fetchBuildId(versionUrl, ctx.fetchImpl);
-  if (!buildId) return { skip: false, reason: "" };
-
-  const judgment = readJsonArtifact(paths.hermesJudgmentJson, "judgment");
   const lastDeploy = findLast(
     paths.runsLedger,
     entry => entry?.kind === "deploy" && entry.page === page,
     { io: ledgerIo }
   );
-  const unchanged = Boolean(
-    specHash &&
-      judgment?.status === "pass" &&
-      judgment.specHash === specHash &&
-      buildId === lastDeploy?.buildId &&
-      // Somebody's own run in this folder may have judged another target.
-      judgment.runId && judgment.runId === lastDeploy.runId &&
-      // A corrected sentence asks a new question of the same build.
-      judgment.specDocHash === readSpecDocHash(page)
-  );
-
-  if (!unchanged || ctx.options.forceJudge) return { skip: false, reason: "", deploy: { buildId, specHash } };
-  recordDeployEvent(paths, page, { buildId, specHash, runId: judgment.runId, judgeSkipped: true });
-  return {
-    skip: true,
-    reason: `staging build ${buildId} already passed with this spec (--force-judge to re-judge)`,
-  };
+  const runId = readJudgment(paths)?.runId;
+  // Somebody's own run in this folder may have judged another target.
+  return { buildId, isJudged: Boolean(runId) && runId === lastDeploy?.runId && buildId === lastDeploy.buildId };
 }
 
 /**
- * Under the default `fail` mode the review agent runs only when a human would
- * have to look anyway. A green judgment with no failing check has nothing for
- * the reviewer to re-review.
+ * By default every judgment is reviewed, a clean pass above all: a person looks
+ * at a failure anyway, and nobody looks at a pass again. `fail` saves that
+ * agent call and trusts the pass.
  */
-export function needsReview(judgment, mode = "fail") {
+export function needsReview(judgment, mode) {
   if (mode === "never") return false;
   if (mode === "always") return true;
   if (!judgment) return true;
@@ -357,6 +341,64 @@ export function needsReview(judgment, mode = "fail") {
   return (Array.isArray(judgment.checks) ? judgment.checks : []).some(
     check => check?.result === "fail" || check?.result === "manual_review"
   );
+}
+
+/**
+ * Exit 1 is a verdict, not a broken run: the judge worked and the page failed.
+ * Treating it as a crash would skip the review on exactly the verdicts it exists
+ * to double-check. Only a usage, environment or agent-output failure leaves
+ * nothing to go on with.
+ */
+function isVerdict(exitCode) {
+  return exitCode === EXIT_OK || exitCode === EXIT_VERDICT_FAIL;
+}
+
+/** Whether a review of this judgment came to its end, with a second look at every answer that needs one. */
+function isReviewed(judgment, paths) {
+  const review = reviewOf(judgment, readJsonArtifact(paths.hermesReviewJson, "review"));
+  return Boolean(review) && !review.unchecked?.length;
+}
+
+/**
+ * Judge and review of one page.
+ *
+ * nightly only knows whether the build changed. Which account is signed in, and
+ * whether the last verdict answers for the tests that fit it, is for the judge
+ * to find out: with --reuse-pass it keeps a pass that still does.
+ */
+async function judgePage(page, paths, judgeArgs, ctx) {
+  const build = await readBuild(page, paths, ctx);
+  const mayKeep = Boolean(build?.isJudged) && !ctx.options.forceJudge;
+  const lastRunId = readJudgment(paths)?.runId;
+  const judgeExit = await runStage(ctx, page, "judge", [...judgeArgs, ...(mayKeep ? ["--reuse-pass"] : [])]);
+  if (!isVerdict(judgeExit)) {
+    skipStage(ctx, page, "review", `judge exited ${judgeExit}`);
+    return [judgeExit];
+  }
+
+  const judgment = readJudgment(paths);
+  const isNew = judgment?.runId !== lastRunId;
+  const isKept = mayKeep && !isNew && judgeExit === EXIT_OK;
+  const codes = [judgeExit];
+  let isSettled = isNew || isKept;
+  if (isKept && isReviewed(judgment, paths)) {
+    skipStage(ctx, page, "review", `the judge kept the reviewed verdict of ${lastRunId} on build ${build.buildId} (--force-judge for a new one)`);
+  } else if (needsReview(judgment, ctx.options.reviewOn)) {
+    const reviewExit = await runStage(ctx, page, "review", judgeArgs);
+    codes.push(reviewExit);
+    isSettled &&= isVerdict(reviewExit) && isReviewed(judgment, paths);
+  } else {
+    skipStage(ctx, page, "review", `verdict ${judgment?.status ?? "unknown"} needs no review (--review-on=${ctx.options.reviewOn})`);
+  }
+
+  // A build is settled once its verdict is. One whose judge broke, or that has
+  // an answer nobody got to doubt, is judged again the next night.
+  if (build && isSettled) {
+    recordDeployEvent(paths, page, {
+      buildId: build.buildId, specHash: readSpecHash(paths), runId: judgment?.runId ?? null, judgeSkipped: isKept,
+    });
+  }
+  return codes;
 }
 
 async function runPage(page, ctx) {
@@ -369,78 +411,34 @@ async function runPage(page, ctx) {
   // Nothing downstream can be trusted once the spec did not build.
   if (specExit !== 0) return specExit;
 
-  const specHash = readSpecHash(paths);
+  const hasSpecDocs = hashSpecDocs(loadSpecDocs(resolveSpecDocsDir(page))) !== null;
 
   if (ctx.options.skipAbstract) {
     skipStage(ctx, page, "abstract-ai", "--skip-abstract-ai");
-  } else if (!ctx.options.forceAbstract && existsSync(resolveSpecDocPath(page))) {
+  } else if (!ctx.options.forceAbstract && hasSpecDocs) {
     // An unattended run never rewrites what a person reviewed. When the tests
     // moved on, `judge` stops and names them.
     skipStage(
       ctx,
       page,
       "abstract-ai",
-      "judging against the page's spec document (--force-abstract to update it first)"
+      "judging against the page's spec documents (--force-abstract to update them first)"
     );
   } else {
-    if (!existsSync(resolveSpecDocPath(page))) {
+    if (!hasSpecDocs) {
       console.warn(
-        `[nightly] ${page} has no spec document; writing one now. Nobody has reviewed it: read and commit ${resolveSpecDocPath(page)}.`
+        `[nightly] ${page} has no spec documents; writing them now. Nobody has reviewed them: read and commit ${resolveSpecDocsDir(page)}.`
       );
     }
     codes.push(await runStage(ctx, page, "abstract-ai", pageArgs));
   }
 
-  const gate = await deployGate(page, paths, specHash, ctx);
-  if (gate.skip) {
-    skipStage(ctx, page, "judge", gate.reason);
-    skipStage(ctx, page, "review", gate.reason);
-  } else {
-    const judgeArgs = [`--page=${page}`, `--target-path=${targetPath}`, ...ctx.rest];
-    const judgeExit = await runStage(ctx, page, "judge", judgeArgs);
-    codes.push(judgeExit);
-    // Only a verdict says something about the build. Recorded before the judge
-    // ran, a build whose judge broke would count as judged the next night.
-    if (gate.deploy && (judgeExit === EXIT_OK || judgeExit === EXIT_VERDICT_FAIL)) {
-      const runId = readJsonArtifact(paths.hermesJudgmentJson, "judgment")?.runId ?? null;
-      recordDeployEvent(paths, page, { ...gate.deploy, runId, judgeSkipped: false });
-    }
+  const judgeArgs = [`--page=${page}`, `--target-path=${targetPath}`, ...ctx.rest];
+  codes.push(...await judgePage(page, paths, judgeArgs, ctx));
 
-    // Exit 1 is a verdict, not a broken run: the judge worked and the page
-    // failed. Treating it as a crash skipped the review stage on exactly the
-    // verdicts it exists to double-check, leaving `fail` the one outcome
-    // nobody re-read. Only a usage, environment, or agent-output failure
-    // leaves nothing to review.
-    if (judgeExit !== 0 && judgeExit !== EXIT_VERDICT_FAIL) {
-      skipStage(ctx, page, "review", `judge exited ${judgeExit}`);
-    } else {
-      const judgment = readJsonArtifact(paths.hermesJudgmentJson, "judgment");
-      if (needsReview(judgment, ctx.options.reviewOn)) {
-        codes.push(await runStage(ctx, page, "review", judgeArgs));
-      } else {
-        skipStage(
-          ctx,
-          page,
-          "review",
-          `verdict ${judgment?.status ?? "unknown"} needs no review (--review-on=${ctx.options.reviewOn})`
-        );
-      }
-    }
-  }
-
-  if (ctx.options.withSlack) {
-    codes.push(
-      await runStage(ctx, page, "slack", [
-        `--page=${page}`,
-        `--target-path=${targetPath}`,
-        ...ctx.rest,
-      ])
-    );
-  }
-
-  if (ctx.options.withIssues) {
-    codes.push(await runStage(ctx, page, "issues", [`--page=${page}`, ...ctx.rest]));
-  }
+  if (ctx.options.withSlack) codes.push(await runStage(ctx, page, "slack", judgeArgs));
+  // It finds out by itself what the passes of a run are worth whose review broke.
+  if (ctx.options.withIssues) codes.push(await runStage(ctx, page, "issues", pageArgs));
 
   return worstExitCode(codes);
 }

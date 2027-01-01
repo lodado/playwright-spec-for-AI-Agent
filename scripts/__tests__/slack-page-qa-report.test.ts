@@ -14,6 +14,7 @@ import {
   shouldNotify,
   statusLabel,
 } from "../slack-page-qa-report.mjs";
+import { BASIC_ACCOUNT_LINES, BASIC_SITUATION } from "./situation-fixture.mjs";
 
 const BASE_URL = "https://staging.acme.test";
 
@@ -201,6 +202,36 @@ describe("buildPayload", () => {
     expect(payload.text).toBe("[PASS] Nightly dashboard QA: pass");
   });
 
+  it.each(["pass", "fail"])("says which account a %s is about, and what nobody checked", (status) => {
+    const hostile = { ...BASIC_SITUATION, facts: [{ ...BASIC_SITUATION.facts[0], value: "<!channel> & Basic" }] };
+    const post = (situation: object) =>
+      textOf(buildPayload({ page: "dashboard", judgment: judgment({ status, situation }), baseUrl: BASE_URL }));
+
+    expect(post(BASIC_SITUATION)).toContain(BASIC_ACCOUNT_LINES.map(([label, text]) => `*${label}:* ${text}`).join("\n"));
+    expect(post(hostile)).toContain("*Account:* plan: &lt;!channel&gt; &amp; Basic");
+  });
+
+  it("keeps every block within what Slack accepts, or the report would be refused", () => {
+    const long = "A & B ".repeat(700);
+    const payload = buildPayload({
+      page: "dashboard",
+      judgment: judgment({
+        summary: long,
+        evidence: Array.from({ length: 9 }, () => long),
+        checks: Array.from({ length: 40 }, (_, index) => ({ item: `${index} ${long}`, result: "fail", detail: long })),
+        situation: { ...BASIC_SITUATION, documents: Array.from({ length: 90 }, (_, index) => ({ name: `state-${index}-${"x".repeat(40)}`, tests: 2, judged: 0 })) },
+      }),
+      baseUrl: BASE_URL,
+      review: { overallReview: "flagged", unchecked: Array.from({ length: 40 }, () => long), criteria: [] },
+    });
+    const sections = payload.blocks.flatMap((block: { text?: { text: string } }) => block.text ?? []).map(({ text }) => text);
+
+    expect(sections.filter(text => text.length > 3000)).toEqual([]);
+    // Cut in the middle of an escape, Slack would show half of it.
+    expect(sections.filter(text => /&(?!amp;|lt;|gt;)/.test(text))).toEqual([]);
+    expect(sections.filter(text => text.endsWith("…")).length).toBeGreaterThanOrEqual(3);
+  });
+
   it("labels an unrecognised verdict UNKNOWN instead of PASS", () => {
     const payload = buildPayload({
       page: "dashboard",
@@ -248,14 +279,29 @@ describe("buildPayload", () => {
           overallReview: "flagged",
           criteria: [
             { id: "sufficient-evidence", verdict: "concern", detail: "thin" },
+            { id: "cause-correct", verdict: "fail", detail: "wrong" },
             { id: "not-overly-pedantic", verdict: "pass", detail: "fine" },
           ],
         },
       })
     );
 
-    expect(text).toContain("*Judge review:* flagged — flagged: sufficient-evidence");
+    expect(text).toContain("*Judge review:* flagged — failed: cause-correct — remarks on: sufficient-evidence");
     expect(text).not.toContain("not-overly-pedantic");
+  });
+
+  it("names the answers that got no second look", () => {
+    const review = { overallReview: "approved", criteria: [], unchecked: ["renders <plan> card"] };
+
+    expect(textOf(buildPayload({ page: "dashboard", judgment: judgment(), baseUrl: BASE_URL, review })))
+      .toContain("*Judge review:* approved — no second look at: renders &lt;plan&gt; card");
+  });
+
+  it("has no review line when the one on disk is about an earlier run", () => {
+    const review = { overallReview: "approved", criteria: [], reviewedRunId: "run-1" };
+
+    expect(textOf(buildPayload({ page: "dashboard", judgment: judgment({ runId: "run-2" }), baseUrl: BASE_URL, review })))
+      .not.toContain("Judge review");
   });
 
   it("has no review line when the review stage never ran", () => {

@@ -1,8 +1,8 @@
 /**
  * One agent session of a judge run: the browser it works in, the agent call,
- * and what the runner recorded meanwhile. State detection and every judged test
- * go through here, so both see the same signed-in browser behind the same
- * request guards.
+ * and what the runner recorded meanwhile. The survey of the account and every
+ * judged test go through here, so both see the same signed-in browser behind
+ * the same request guards.
  */
 import { readFileSync } from "node:fs";
 import { runAgentAsync } from "./ai-agent-adapter.mjs";
@@ -61,11 +61,36 @@ function opensRunnerBrowser({ adapter, attachUrl, preauthenticated, config }) {
   return adapter.capabilities.auth === "cdp-attach" && Boolean(attachUrl || preauthenticated || !isAuthRequired(config));
 }
 
+/** Whether the agents of this run have the runner's browser tools, which also hand out spec documents. */
+export function usesBrowserTools(run) {
+  return servesQaBrowserTools(run.adapter) && opensRunnerBrowser(run);
+}
+
+/**
+ * Whether the runner captures what an agent of this run sees. What the agent
+ * quotes can be checked then, and only then.
+ */
+export function capturesPages(run) {
+  return usesBrowserTools(run) || (opensRunnerBrowser(run) && !run.cloud);
+}
+
+/**
+ * Whether a forbidden request is stopped on its way, or only found in the
+ * recording afterwards.
+ *
+ * Live `context.route` interception needs this process's event loop, and a
+ * blocking adapter (spawnSync) freezes it for the whole run. One that uses the
+ * runner's browser tools is therefore run in a child process. For any other,
+ * enabling the guards would deadlock the browser.
+ */
+export function stopsRequests({ adapter }) {
+  return adapter.capabilities.blocksEventLoop === false || servesQaBrowserTools(adapter);
+}
+
 /** Whether the agent works inside this process and stops everything else in it, a signal handler too. */
 function freezesRunner(run) {
-  const { adapter, cloud } = run;
-  const inChildProcess = cloud || (servesQaBrowserTools(adapter) && opensRunnerBrowser(run));
-  return adapter.capabilities.blocksEventLoop !== false && !inChildProcess;
+  const inChildProcess = run.cloud || usesBrowserTools(run);
+  return run.adapter.capabilities.blocksEventLoop !== false && !inChildProcess;
 }
 
 /** The runner-owned browser of one session, or null for an adapter that brings its own. */
@@ -164,13 +189,13 @@ export function createAdapterLogin(run) {
  * @param {any} run the resolved judge run
  * @param {{ query: string, maxTurns: number | null, label: string, readOnly: boolean,
  *   options: { paths: any, secrets: string[], requiredKeys: string[], mode: string },
- *   violations: any[], plannedChecks?: any[] | null, remoteSession?: any }} request
+ *   violations: any[], plannedChecks: any[], documents?: Array<{ name: string, text: string }>, remoteSession?: any }} request
  *   `violations` receives what the agent did against the rules, also when the session
  *   fails: a write that reached staging counts even if no answer came back.
- *   `plannedChecks` are the checks the agent may file checkpoints for; null serves it
- *   no checkpoint tools
+ *   `plannedChecks` are the checks the agent may file checkpoints for, and `documents`
+ *   the spec documents it may open
  * @returns {Promise<{ raw: any, runnerEvidence: any, ownEvidence: any }>} `ownEvidence` is what this
- *   attempt captured and uploaded, which a rented browser's record does not tell apart
+ *   attempt captured, uploaded and opened, which a rented browser's record does not tell apart
  */
 export async function runAgentInBrowser(run, request) {
   run.stop?.throwIfAborted();
@@ -183,16 +208,11 @@ export async function runAgentInBrowser(run, request) {
   }
 }
 
-async function runSession(run, { query, maxTurns, label, readOnly, options, violations, plannedChecks = null, remoteSession = null }) {
+async function runSession(run, { query, maxTurns, label, readOnly, options, violations, plannedChecks, documents = [], remoteSession = null }) {
   const { adapter, paths, allowedOrigins, stop = null } = run;
-  // Live `context.route` interception needs this process's event loop, and a
-  // blocking adapter (spawnSync) freezes it for the whole run. One that uses the
-  // runner's browser tools is therefore run in a child process. For any other,
-  // enabling the guards would deadlock the browser, so it gets the same coverage
-  // from the recorded HAR, inspected after the run.
   const servesTools = servesQaBrowserTools(adapter);
   const blocks = adapter.capabilities.blocksEventLoop !== false;
-  const liveInterception = !blocks || servesTools;
+  const liveInterception = stopsRequests(run);
   const session = remoteSession ?? await openRunnerBrowser(run, {
     label,
     allowedOrigins: liveInterception ? allowedOrigins : [],
@@ -208,16 +228,18 @@ async function runSession(run, { query, maxTurns, label, readOnly, options, viol
   let checkpoint = 0;
   let browserTools;
   try {
-    if (session && servesTools && plannedChecks) {
+    if (session && servesTools) {
       browserTools = await startQaBrowserTools({
-        session, plannedChecks, allowedOrigins, evidenceDir: paths.evidenceDir, label, secrets: options.secrets,
+        session, plannedChecks, documents, allowedOrigins, evidenceDir: paths.evidenceDir, label, secrets: options.secrets,
       });
     }
     const agentOptions = {
       ...options,
       secrets: [...options.secrets, ...(remoteSession?.secrets ?? [])],
       ...(session && !runsInChild ? { cdpUrl: session.cdpUrl } : {}),
-      ...(browserTools ? { browserTools: { url: browserTools.url, token: browserTools.token } } : {}),
+      ...(browserTools ? {
+        browserTools: { url: browserTools.url, token: browserTools.token, ...(documents.length ? { servesDocuments: true } : {}) },
+      } : {}),
       // Without those tools an adapter in this process files captures itself; a
       // function cannot cross into a child process.
       ...(ownsBrowser && !servesTools ? {

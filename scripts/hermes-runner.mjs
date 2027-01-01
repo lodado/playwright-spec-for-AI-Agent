@@ -81,6 +81,7 @@ author: playwright-spec-for-ai-agent
 provides_tools:
   - qa_checkpoint
   - qa_upload_fixture
+  - qa_read_document
 `;
 const HERMES_QA_BROWSER_PLUGIN_SOURCE = `"""Ephemeral bridge to the local QA browser tools server."""
 import json
@@ -141,6 +142,10 @@ def _upload_fixture(args, **kwargs):
     return json.dumps(_post(payload))
 
 
+def _read_document(args, **kwargs):
+    return json.dumps(_post({"action": "read", "document": args["name"]}))
+
+
 def register(ctx):
     ctx.register_tool(
         name="qa_checkpoint",
@@ -173,6 +178,20 @@ def register(ctx):
         }},
         handler=_upload_fixture,
         description="Upload a symbolic QA fixture through the browser tools server.",
+    )
+    ctx.register_tool(
+        name="qa_read_document",
+        toolset="qa_browser_tools",
+        schema={"name": "qa_read_document", "description": "Open one spec document by its name. Only for a task that lists spec documents.", "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        }},
+        handler=_read_document,
+        description="Open one spec document through the browser tools server.",
     )
 `;
 

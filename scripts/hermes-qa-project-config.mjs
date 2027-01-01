@@ -60,6 +60,7 @@ const ACCOUNT_KEYS = [
   "expectedPlan",
   "expectedSubscriptionStatus",
   "expectedAccountState",
+  "accountPath",
   "accountNotes",
   "fixtures",
 ];
@@ -757,6 +758,12 @@ export function getStagingVersionUrl(page) {
   return versionUrl ? String(versionUrl) : null;
 }
 
+/** The page that shows the account's plan, or null when the agent has to find it. */
+export function getAccountPath(page) {
+  const accountPath = pageOrStaging(page, "accountPath");
+  return accountPath ? String(accountPath) : null;
+}
+
 /**
  * Identity helper so editors type-check and autocomplete the config file with
  * no build step.
@@ -770,6 +777,7 @@ export function getStagingVersionUrl(page) {
  * @property {string} [expectedPlan]
  * @property {string} [expectedAccountState] Expected @qa-scenario account state
  * @property {string} [expectedSubscriptionStatus] Legacy alias of expectedAccountState
+ * @property {string} [accountPath] Page that shows the account's plan, on an allowed origin
  * @property {string} [accountNotes]
  * @property {string} [specDir] Overrides paths.specDir for this page
  * @property {string} [outputDir] Overrides paths.outputDir for this page

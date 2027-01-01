@@ -2,8 +2,9 @@
  * Verdict history — the only place a nondeterministic check becomes visible.
  *
  * One night's verdict cannot distinguish a real regression from a check that
- * simply does not settle. Only the sequence can, and only within a single
- * `specHash`: a verdict that changed after the spec changed is a new
+ * simply does not settle. Only the sequence can, and only among runs that were
+ * asked the same: the same spec and sentences, on an account in the same
+ * situation. A verdict that changed together with one of them is a new
  * expectation, not a flake.
  *
  * Every threshold below is policy, so each is a named parameter with a
@@ -11,15 +12,33 @@
  */
 import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { readArtifact, withSchema } from "./artifact-schema.mjs";
+import { wasJudged } from "./judgment.mjs";
 
 /** How many runs the ring keeps; older runs stop being evidence of anything. */
 export const DEFAULT_KEEP = 30;
-/** How many recent same-spec runs flakiness looks at. */
+/** How many recent comparable runs flakiness looks at. */
 export const DEFAULT_WINDOW = 10;
 /** Share of transitions that must flip before a check is called flaky. */
 export const DEFAULT_THRESHOLD = 0.3;
 /** Runs that must agree before a verdict is considered stable (n-of-m). */
 export const DEFAULT_SAMPLES = 3;
+
+/** What names a check from run to run: the id of its test. Two tests may share one title. */
+export function checkKey(check) {
+  return check?.checkId ?? String(check?.item ?? "");
+}
+
+function checksOf(verdict) {
+  return Array.isArray(verdict?.checks) ? verdict.checks : [];
+}
+
+/** The documents with a test that fits the account. What became of the test is no part of the question. */
+function documentsHandedOut({ documents = [], leftOut = [] } = {}) {
+  return documents
+    .filter(({ name, tests }) => tests > leftOut.filter(({ document }) => document === name).length)
+    .map(({ name }) => name)
+    .sort();
+}
 
 function normalizeVerdict(verdict) {
   return {
@@ -27,14 +46,27 @@ function normalizeVerdict(verdict) {
     judgedAt: verdict?.judgedAt ?? new Date().toISOString(),
     status: typeof verdict?.status === "string" ? verdict.status : "unknown",
     specHash: verdict?.specHash ?? null,
-    checks: (Array.isArray(verdict?.checks) ? verdict.checks : []).map(check => ({
+    specDocHash: verdict?.specDocHash ?? null,
+    documents: documentsHandedOut(verdict?.situation),
+    // A test that did not apply came to no result, so it says nothing about flipping.
+    checks: checksOf(verdict).filter(check => check?.skipReason !== "not-applicable").map(check => ({
+      ...(check?.checkId ? { checkId: check.checkId } : {}),
       item: String(check?.item ?? ""),
       result: typeof check?.result === "string" ? check.result : "unknown",
     })),
   };
 }
 
-/** @returns {{ runs: Array<object> }} — an absent history reads as empty, not as an error. */
+function documentsJudged(verdict) {
+  return checksOf(verdict).filter(check => check?.document && wasJudged(check)).map(check => check.document);
+}
+
+/**
+ * `lastJudged` holds for each spec document when its tests were last judged,
+ * also when that run has left the ring.
+ *
+ * @returns {{ runs: Array<object>, lastJudged?: Record<string, string> }} — an absent history reads as empty, not as an error.
+ */
 export function readHistory(historyPath) {
   if (!existsSync(historyPath)) return { runs: [] };
   const parsed = readArtifact(historyPath);
@@ -50,14 +82,21 @@ function runsOf(history) {
 /**
  * Append one run to the bounded ring, oldest first, written atomically — a
  * crashed nightly must not leave a half-written history that reads as clean.
+ * A run has one verdict: the one a review left of it replaces the judge's, or
+ * every doubted pass would read as a check that flips.
  */
 export function appendVerdict(historyPath, verdict, { keep = DEFAULT_KEEP } = {}) {
   const limit = Math.max(1, keep);
-  const runs = [...runsOf(readHistory(historyPath)), normalizeVerdict(verdict)].slice(
-    -limit
-  );
+  const entry = normalizeVerdict(verdict);
+  const before = readHistory(historyPath);
+  const others = runsOf(before).filter(run => !entry.runId || run?.runId !== entry.runId);
+  const runs = [...others, entry].slice(-limit);
+  const lastJudged = {
+    ...before.lastJudged,
+    ...Object.fromEntries(documentsJudged(verdict).map(name => [name, entry.judgedAt])),
+  };
   const history = withSchema(
-    { updatedAt: new Date().toISOString(), keep: limit, runs },
+    { updatedAt: new Date().toISOString(), keep: limit, lastJudged, runs },
     "verdict-history"
   );
   const temporary = `${historyPath}.tmp`;
@@ -66,12 +105,18 @@ export function appendVerdict(historyPath, verdict, { keep = DEFAULT_KEEP } = {}
   return history;
 }
 
-/** The cohort every rule below is computed over: same spec, most recent first N. */
+/** What a run was asked: which tests, by which sentences, for an account in which situation. */
+function questionOf(run) {
+  return JSON.stringify([run?.specHash ?? null, run?.specDocHash ?? null, run?.documents ?? []]);
+}
+
+/** The cohort every rule below is computed over: the last N runs that were asked what the last one was. */
 function cohortFor(history, window) {
   const runs = runsOf(history);
-  const specHash = runs.length ? runs[runs.length - 1].specHash ?? null : null;
-  const sameSpec = runs.filter(run => (run?.specHash ?? null) === specHash);
-  return { specHash, cohort: sameSpec.slice(-Math.max(1, window)) };
+  const last = runs.at(-1);
+  const question = questionOf(last);
+  const comparable = runs.filter(run => questionOf(run) === question);
+  return { specHash: last?.specHash ?? null, cohort: comparable.slice(-Math.max(1, window)) };
 }
 
 function countFlips(results) {
@@ -92,22 +137,22 @@ export function flakinessReport(
 ) {
   const { specHash, cohort } = cohortFor(history, window);
 
-  const byItem = new Map();
-  for (const run of cohort) {
-    for (const check of Array.isArray(run?.checks) ? run.checks : []) {
-      const item = String(check?.item ?? "");
-      if (!byItem.has(item)) byItem.set(item, []);
-      byItem.get(item).push(check?.result ?? "unknown");
-    }
+  const byKey = new Map();
+  for (const check of cohort.flatMap(checksOf)) {
+    const key = checkKey(check);
+    byKey.set(key, [...(byKey.get(key) ?? []), check]);
   }
 
-  const checks = [...byItem.entries()].map(([item, lastResults]) => {
+  const checks = [...byKey.values()].map(series => {
+    const { checkId, item } = series.at(-1);
+    const lastResults = series.map(check => check?.result ?? "unknown");
     const flips = countFlips(lastResults);
     // flipRate is flips per transition, so two runs can already be 1.0 — but a
     // single run has no transition to flip and can never be flaky.
     const flipRate = lastResults.length > 1 ? flips / (lastResults.length - 1) : 0;
     return {
-      item,
+      ...(checkId ? { checkId } : {}),
+      item: String(item ?? ""),
       runs: lastResults.length,
       flips,
       flipRate,
@@ -139,7 +184,7 @@ export function flakinessReport(
 }
 
 /**
- * n-of-m rule: over the last `samples` same-spec runs, the verdict is stable
+ * n-of-m rule: over the last `samples` comparable runs, the verdict is stable
  * only when one status holds a strict majority AND the sample is full — so
  * 2-of-3 agreeing counts, 1-of-2 and a first-ever run do not.
  */

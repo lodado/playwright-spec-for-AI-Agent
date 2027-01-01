@@ -18,6 +18,7 @@ import {
   run as runAck,
   upsertAck,
 } from "../page-qa-ack.mjs";
+import { BASIC_SITUATION } from "./situation-fixture.mjs";
 import { ledgerIo } from "./test-node-io.mjs";
 
 let root: string;
@@ -142,6 +143,31 @@ describe("report rendering", () => {
     expect(stdout).toContain("3/4 (1 missing)");
   });
 
+  it("says per page which account it was judged on, and how many of its documents", async () => {
+    const facts = [{ ...BASIC_SITUATION.facts[0], value: "Basic | Plus" }];
+    writeJudgment("dashboard", judgment({ situation: { ...BASIC_SITUATION, facts } }));
+    writeJudgment("pricing", judgment());
+
+    await runReport([...ARGS(), "--fail-on=never"]);
+
+    expect(stdout).toContain("| Coverage | Account | Documents | Agent |");
+    expect(stdout).toContain("| 3/4 (1 missing) | plan: Basic \\| Plus | 2/4 | hermes (opus) |");
+    expect(stdout).toContain("| 3/4 (1 missing) | — | — | hermes (opus) |");
+    expect(collectPageReport("dashboard").situation).toMatchObject({ account: "plan: Basic | Plus", notJudged: [{ name: "enterprise" }, { name: "trial" }] });
+  });
+
+  it("does not show the review of an earlier run as the one of this verdict", async () => {
+    await runReport([...ARGS(), "--pages=dashboard", "--fail-on=never"]);
+    const review = (reviewedRunId: string) =>
+      writeFileSync(join(outputDir("dashboard"), "dashboard-hermes-judge-review.json"), JSON.stringify({ overallReview: "approved", reviewedRunId }));
+    writeJudgment("dashboard", judgment());
+
+    review("run-abc12345");
+    expect(collectPageReport("dashboard").review).toBe("approved");
+    review("run-of-yesterday");
+    expect(collectPageReport("dashboard").review).toBeNull();
+  });
+
   it("renders json and writes it to --out", async () => {
     writeJudgment("dashboard", judgment());
     const out = join(root, "report.json");
@@ -191,6 +217,7 @@ function collectPageReportStub(page: string) {
     cause: "—",
     checks: { pass: 0, fail: 0, manual_review: 0, skip: 0, total: 0 },
     coverage: { planned: 0, addressed: 0, missing: 0 },
+    situation: null,
     adapter: "—",
     model: "",
     judgedAt: null,

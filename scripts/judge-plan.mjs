@@ -8,13 +8,17 @@
  * lookups in as `ports`.
  */
 import { UsageError } from "./errors.mjs";
+import { scopeToChecks } from "./judge-situation.mjs";
 import { isReadOnlyPlan, resolveJudgeTurnBudget } from "./judge-verdict.mjs";
 import {
   buildBrowseChecklist,
   listAlwaysRunScenarios,
+  narrowSpecTo,
   selectableScenarioIds,
   selectScenariosForLiveRun,
 } from "./spec-annotation-reader.mjs";
+
+/** @import { Situation, SituationDocument } from "./judge-situation.mjs" */
 
 /** @typedef {"cdp-attach" | "self-prelogin" | "credentials-in-prompt"} AuthCapability */
 
@@ -30,8 +34,8 @@ import {
  *
  * @typedef {object} JudgePlanPorts
  * @property {(paths: any, page: string) => any} resolveSpecForJudge the `spec` artifact and its staleness, or null
- * @property {(page: string, definition: any) => { source: string, hash: string, planFor: (checkIds: string[]) => string, unwritten?: string[] }} readSpecDocument
- *   the reviewed spec document; throws when it does not match the tests. `unwritten` are the checks it has no sentences for
+ * @property {(page: string, definition: any) => { source: string, hash: string, planFor: (checkIds: string[]) => string, documents: SituationDocument[], unwritten?: string[] }} readSpecDocuments
+ *   the reviewed spec documents; throws when they do not match the tests. Every test is in one of `documents`, and `unwritten` are the checks they have no sentences for
  * @property {(config: any) => any} buildStagingLogin
  * @property {(spec: any, page: string) => any} buildUploadFixturesPayload
  * @property {(uploadFixtures: any) => unknown} inspectUploadFixtures
@@ -94,12 +98,41 @@ export function prepareJudgePlan(inputs, ports) {
 }
 
 /**
+ * The tests a person chose with `--state=`: those of that state and the
+ * always-run ones.
+ *
+ * @returns {string[]}
+ */
+function checkIdsOfState(specDefinition, state, page) {
+  const states = selectableScenarioIds(specDefinition);
+  if (!states.includes(state)) {
+    // It would leave the always-run tests only, and the page could pass on those.
+    throw new UsageError(`No test of page "${page}" is for the account state "${state}".`, {
+      hint: `Use one of: ${states.join(", ")}.`,
+    });
+  }
+  const scenarios = selectScenariosForLiveRun(specDefinition, state);
+  return buildBrowseChecklist({ ...specDefinition, scenarios }).map(check => check.checkId);
+}
+
+/** @returns {Situation} */
+function situationByHand(documents, specDefinition, { state, page }) {
+  const checkIds = state
+    ? checkIdsOfState(specDefinition, state, page)
+    : documents.flatMap(document => document.tests.map(test => test.checkId));
+  return scopeToChecks(documents, checkIds, { name: "--state", value: state ?? "", quotes: [], captures: [] });
+}
+
+/**
  * The plan for a resolved, non-stale spec: the planned-check list the verdict
  * floor is measured against, and one AI session per check.
  *
  * Each check gets its own session because one long session drifts: it runs out
  * of turns, carries one check's screen into the next, and loses every result
  * when its single answer is unreadable. A session is shown its own block only.
+ *
+ * `situation` is what settled which tests fit the account. Until then the plan
+ * holds the tests of `state`, or all of them.
  *
  * @param {any} inputs
  * @param {JudgePlanPorts} ports
@@ -111,14 +144,18 @@ export function buildJudgePlan(
     config,
     adapter,
     preauthenticated,
-    accountState = null,
+    state = null,
+    situation = null,
     resolved,
     turnBudgetOverride,
   },
   ports
 ) {
   const specDefinition = resolved.definition;
-  const specDocument = ports.readSpecDocument(page, specDefinition);
+  const specDocuments = ports.readSpecDocuments(page, specDefinition);
+  const { documents } = specDocuments;
+  const settled = situation ?? situationByHand(documents, specDefinition, { state, page });
+  const scopedSpec = narrowSpecTo(specDefinition, settled.checkIds);
 
   const stagingLogin = ports.buildStagingLogin(config);
   if (preauthenticated) {
@@ -129,59 +166,30 @@ export function buildJudgePlan(
   }
   stagingLogin.targetUrl = targetUrl;
 
-  // One live account is in one state. Judging the other states' scenarios costs
-  // a session per check, and reports them as `skip` for "wrong account" — noise
-  // measured against a denominator that was never applicable. With a state
-  // settled, the run carries that state plus the always-run scenarios and
-  // nothing else.
-  const states = selectableScenarioIds(specDefinition);
-  if (accountState && states.length > 0 && !states.includes(accountState)) {
-    // It would leave the always-run tests only, and the page could pass on those.
-    throw new UsageError(`No test of page "${page}" is for the account state "${accountState}".`, {
-      hint: `Use one of: ${states.join(", ")}.`,
-    });
-  }
-  const scopedScenarios = accountState
-    ? selectScenariosForLiveRun(specDefinition, accountState)
-    : null;
-  const notApplicable = scopedScenarios
-    ? [...new Set(
-        (specDefinition.scenarios ?? [])
-          .filter(scenario => !scopedScenarios.includes(scenario))
-          .map(scenario => scenario.scenarioId)
-      )]
-    : [];
-  const scopedSpec = scopedScenarios
-    ? { ...specDefinition, scenarios: scopedScenarios }
-    : specDefinition;
-
   const uploadFixtures = ports.buildUploadFixturesPayload(scopedSpec, page);
   ports.inspectUploadFixtures(uploadFixtures);
-  const hasScenarios = Array.isArray(scopedSpec?.scenarios);
-  const alwaysRunScenarioIds = hasScenarios
-    ? listAlwaysRunScenarios(scopedSpec).map(scenario => scenario.scenarioId)
-    : [];
-  const checklist = hasScenarios ? buildBrowseChecklist(scopedSpec) : [];
+  const alwaysRunScenarioIds = listAlwaysRunScenarios(scopedSpec).map(scenario => scenario.scenarioId);
+  const checklist = buildBrowseChecklist(scopedSpec);
   // One planned entry per plan block, duplicates included: the same title is
   // planned once per scenario and the agent reports one check per block, so
   // deduplicating here made `coverage.planned` disagree with the very document
   // the agent was handed — which the review stage then flags, correctly.
-  const plannedChecks = checklist.map(({ checkId, title, scenarioId, sourceFile, fixtures, requiredUploadFixtures, liveRunPolicy }) => ({
-    checkId, item: title, scenarioId, sourceFile, liveRunPolicy,
+  const plannedChecks = checklist.map(({ checkId, title, context, scenarioId, sourceFile, fixtures, requiredUploadFixtures, liveRunPolicy }) => ({
+    checkId, item: title, ...(context ? { context } : {}), scenarioId, sourceFile, liveRunPolicy,
     // Only executable-interaction may attach a file (qa_upload_fixture refuses
     // the rest), so no other check is offered one.
     uploadFixtures: liveRunPolicy === "executable-interaction"
       ? { ...uploadFixtures.defaults, ...ports.resolveFixturePaths(fixtures) }
       : {},
     requiredUploadFixtures: liveRunPolicy === "executable-interaction" ? ports.resolveFixturePaths(requiredUploadFixtures) : {},
-    ...(specDocument.unwritten?.includes(checkId) ? { unwritten: true } : {}),
+    ...(specDocuments.unwritten?.includes(checkId) ? { unwritten: true } : {}),
   }));
 
   const documentFor = (checks, fixtures) =>
     ports.buildJudgeDocument({
       page,
       plannedChecks: checks,
-      planMarkdown: specDocument.planFor(checks.map(check => check.checkId)),
+      planMarkdown: specDocuments.planFor(checks.map(check => check.checkId)),
       stagingLogin: {
         loginUrl: stagingLogin.loginUrl,
         email: stagingLogin.email,
@@ -202,6 +210,7 @@ export function buildJudgePlan(
       }),
       stagingLogin,
       preauthenticated,
+      facts: settled.facts,
     }),
     // An adapter that cannot cap its turns ignores the budget entirely.
     maxTurns: adapter.capabilities.supportsMaxTurns
@@ -211,19 +220,17 @@ export function buildJudgePlan(
 
   return {
     plan: {
-      // A page with nothing to check still runs once, so the run reports that.
-      sessions: plannedChecks.length
-        ? plannedChecks.map(check => sessionFor([check]))
-        : [sessionFor([])],
+      sessions: plannedChecks.map(check => sessionFor([check])),
+      documents,
+      situation: settled,
       uploadFixtures,
       secrets: [config.email, config.password].filter(Boolean),
       stagingLogin,
       specPath: resolved.path,
       specHash: resolved.specHash,
-      specDocHash: specDocument.hash,
-      planSource: specDocument.source,
+      specDocHash: specDocuments.hash,
+      planSource: specDocuments.source,
       plannedChecks,
-      notApplicable,
       readOnly: isReadOnlyPlan(checklist),
     },
     // `review` re-checks this stamp against the judgment's `specHash` before it

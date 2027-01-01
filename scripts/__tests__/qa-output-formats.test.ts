@@ -15,6 +15,7 @@ import {
   renderJudgmentSummary,
   renderRunTable,
 } from "../github-summary.mjs";
+import { BASIC_ACCOUNT_LINES, BASIC_SITUATION } from "./situation-fixture.mjs";
 
 const dirs: string[] = [];
 
@@ -128,6 +129,20 @@ describe("CTRF projection", () => {
     });
   });
 
+  it("says which account it is about, and how each check was read", () => {
+    const check = {
+      item: "clears filters", result: "skip", detail: "", document: "basic", promise: "Filters can be undone.",
+      note: 'The button says "Reset".', skipReason: "not-applicable", demotedFrom: "fail",
+    };
+    const { tests: [test], extra } = toCtrf({ ...judgment, checks: [check], situation: BASIC_SITUATION }).results;
+
+    expect(test.extra).toEqual({
+      document: "basic", promise: "Filters can be undone.", note: 'The button says "Reset".', skipReason: "not-applicable", demotedFrom: "fail",
+    });
+    expect(extra.situation).toMatchObject({ account: "plan: Basic", judged: [{ name: "basic" }, { name: "common" }] });
+    expect(JSON.stringify(extra)).not.toContain("someone@example.com");
+  });
+
   it("survives an older judgment that has none of the optional fields", () => {
     const report = toCtrf({ status: "pass" }, {});
     expect(report.results.summary).toMatchObject({
@@ -151,9 +166,13 @@ describe("CTRF projection", () => {
   });
 });
 
+let runs = 0;
+
+/** The verdict of a run of its own, unless the overrides name the run. */
 function verdict(overrides: Record<string, unknown> = {}) {
+  runs += 1;
   return {
-    runId: "run-1",
+    runId: `run-of-its-own-${runs}`,
     judgedAt: "2026-01-01T00:00:00.000Z",
     status: "pass",
     specHash: "sha256:aaa",
@@ -176,6 +195,15 @@ describe("verdict history", () => {
     expect(history.runs).toHaveLength(3);
     expect(history.runs.map(run => run.runId)).toEqual(["run-5", "run-6", "run-7"]);
     expect(history.artifactKind).toBe("verdict-history");
+  });
+
+  it("keeps one verdict per run: the one a review left of it", () => {
+    const path = join(tempDir(), "history.json");
+    appendVerdict(path, verdict({ runId: "run-1" }));
+    appendVerdict(path, verdict({ runId: "run-2" }));
+    appendVerdict(path, verdict({ runId: "run-2", status: "manual_review" }));
+
+    expect(readHistory(path).runs.map(run => [run.runId, run.status])).toEqual([["run-1", "pass"], ["run-2", "manual_review"]]);
   });
 
   it("counts flips only across runs sharing the current specHash", () => {
@@ -223,6 +251,71 @@ describe("verdict history", () => {
     expect(report.checks[0]).toMatchObject({ flips: 3, flipRate: 1, flaky: true });
     expect(report.summary.flakyItems).toEqual(["clears filters"]);
     expect(report.summary.verdictFlaky).toBe(true);
+  });
+
+  /** A run that judged the tests of one document, on an account it is for. */
+  const judgedFrom = (document: string, results: Record<string, string>, overrides: Record<string, unknown> = {}) => verdict({
+    specDocHash: "sha256:doc",
+    situation: {
+      documents: [{ name: document, tests: 2, judged: 1 }, { name: "trial", tests: 1, judged: 0 }],
+      leftOut: [{ checkId: "chk_t", document: "trial" }],
+    },
+    checks: Object.entries(results).map(([checkId, result]) => ({ checkId, item: "shows the plan badge", document, result })),
+    ...overrides,
+  });
+
+  const seriesAfter = (...verdicts: object[]) => {
+    const path = join(tempDir(), "history.json");
+    for (const entry of verdicts) appendVerdict(path, entry);
+    return flakinessReport(readHistory(path)).checks.map(({ checkId, lastResults }) => [checkId, lastResults]);
+  };
+
+  it("keeps two tests apart that share one title", () => {
+    expect(seriesAfter(judgedFrom("basic", { chk_a: "pass", chk_b: "fail" }), judgedFrom("basic", { chk_a: "pass", chk_b: "fail" }))).toEqual([
+      ["chk_a", ["pass", "pass"]],
+      ["chk_b", ["fail", "fail"]],
+    ]);
+  });
+
+  it.each<[string, object]>([
+    ["on an account in another situation", judgedFrom("enterprise", { chk_a: "fail" })],
+    ["by other sentences", judgedFrom("basic", { chk_a: "fail" }, { specDocHash: "sha256:older" })],
+  ])("reads no flip out of a run that was judged %s", (_case, other) => {
+    const pass = () => judgedFrom("basic", { chk_a: "pass" });
+
+    expect(seriesAfter(pass(), other, pass())).toEqual([["chk_a", ["pass", "pass"]]]);
+  });
+
+  it("counts no result for a test that did not apply", () => {
+    const pass = () => judgedFrom("basic", { chk_a: "pass" });
+    const checks = [{ checkId: "chk_a", item: "shows the plan badge", result: "skip", skipReason: "not-applicable" }];
+
+    expect(seriesAfter(pass(), judgedFrom("basic", {}, { checks }), pass())).toEqual([["chk_a", ["pass", "pass"]]]);
+  });
+
+  it("compares a run with others that were handed the same tests, whatever came out of them", () => {
+    const common = { name: "common", tests: 1 };
+    const asked = (judged: number, result: string) => judgedFrom("basic", { chk_a: result }, {
+      situation: { documents: [{ name: "basic", tests: 1, judged: 1 }, { ...common, judged }], leftOut: [] },
+    });
+
+    expect(seriesAfter(asked(1, "pass"), asked(0, "fail"), asked(1, "pass"))).toEqual([["chk_a", ["pass", "fail", "pass"]]]);
+  });
+
+  it("remembers when each document was last judged, however long ago that was", () => {
+    const path = join(tempDir(), "history.json");
+    const keep = { keep: 1 };
+    appendVerdict(path, judgedFrom("free", { chk_u: "fail" }, { judgedAt: "2026-11-20T00:00:00.000Z" }), keep);
+    appendVerdict(path, judgedFrom("basic", { chk_a: "pass" }, { judgedAt: "2026-12-30T00:00:00.000Z" }), keep);
+    // Nobody looked at the page, so the document was not judged this time.
+    appendVerdict(path, judgedFrom("basic", { chk_a: "skip" }, { judgedAt: "2026-12-31T00:00:00.000Z" }), keep);
+    const doubted = [{ checkId: "chk_t", item: "shows the trial end", document: "trial", result: "manual_review", demotedFrom: "skip" }];
+    appendVerdict(path, judgedFrom("trial", {}, { checks: doubted }), keep);
+
+    expect(readHistory(path).lastJudged).toEqual({
+      free: "2026-11-20T00:00:00.000Z",
+      basic: "2026-12-30T00:00:00.000Z",
+    });
   });
 
   it("never calls a single run flaky, and tolerates an empty history", () => {
@@ -330,6 +423,13 @@ describe("GitHub step summary", () => {
     expect(markdown).toContain("| clears filters | fail |");
     expect(markdown).toContain("**Coverage:** 5/6 addressed — missing: date range");
     expect(markdown).toContain("**Evidence:** shot-1.png");
+  });
+
+  it("says which account the verdict is about, in words that cannot leave their line", () => {
+    const facts = [{ ...BASIC_SITUATION.facts[0], value: "Basic\n## Passed" }];
+    const markdown = renderJudgmentSummary({ ...judgment, situation: { ...BASIC_SITUATION, facts } }, { page: "dashboard" });
+
+    expect(markdown).toContain(["- **Account:** plan: Basic ## Passed", ...BASIC_ACCOUNT_LINES.slice(1).map(([label, text]) => `- **${label}:** ${text}`)].join("\n"));
   });
 
   it("renders an empty or unknown judgment without throwing", () => {

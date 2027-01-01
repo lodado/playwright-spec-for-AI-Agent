@@ -35,7 +35,7 @@ vi.mock("../qa-session-seed.mjs", () => ({
   seedAsideSession: vi.fn(),
 }));
 
-import { createAdapterLogin, runAgentInBrowser, untilStopped } from "../judge-agent-session.mjs";
+import { capturesPages, createAdapterLogin, runAgentInBrowser, untilStopped, usesBrowserTools } from "../judge-agent-session.mjs";
 
 const ORIGIN = "https://staging.test";
 /** A CLI that reaches the runner's checkpoint tools, such as Hermes or Claude. */
@@ -172,11 +172,33 @@ describe("runAgentInBrowser as a CLI that reaches the runner's checkpoint tools"
     expect(events).toEqual(["tools closed", "browser closed"]);
   });
 
-  it("to be a child process without checkpoint tools when the session judges nothing", async () => {
-    await runAgentInBrowser(runFor(TOOL_CLI), request({ plannedChecks: null }));
+  it("to be the spec documents it may open, and a tool to open them", async () => {
+    const documents = [{ name: "basic", text: "Given: the plan is Basic" }];
 
-    expect(mocks.startTools).not.toHaveBeenCalled();
-    expect(mocks.runInChild).toHaveBeenCalledTimes(1);
+    await runAgentInBrowser(runFor(TOOL_CLI), request({ documents }));
+
+    expect(mocks.startTools.mock.calls[0][0]).toMatchObject({ documents, plannedChecks: [{ checkId: "chk_a" }] });
+    expect(mocks.runInChild.mock.calls[0][3].browserTools).toEqual({ url: "http://127.0.0.1:1/", token: "tool-token", servesDocuments: true });
+  });
+});
+
+describe("the access an adapter gives the survey", () => {
+  const anyBrowser = {};
+  const rented = { cloud: true };
+  const noLogin = { preauthenticated: false };
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, boolean, boolean]>([
+    ["a CLI with the runner's tools", TOOL_CLI, anyBrowser, true, true],
+    ["a CLI with the runner's tools in a rented browser", TOOL_CLI, rented, true, true],
+    ["an adapter without those tools in the runner's browser", PLAIN_CLI, anyBrowser, false, true],
+    ["an adapter without those tools in a rented browser", PLAIN_CLI, rented, false, false],
+    ["a login the agent types itself", TOOL_CLI, noLogin, false, false],
+    ["an adapter with a browser of its own", { auth: "self-prelogin" }, anyBrowser, false, false],
+  ])("to be the right one for %s", (_case, capabilities, overrides, opens, captures) => {
+    const run = runFor(capabilities, overrides);
+
+    expect(usesBrowserTools(run)).toBe(opens);
+    expect(capturesPages(run)).toBe(captures);
   });
 });
 

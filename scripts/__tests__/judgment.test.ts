@@ -3,7 +3,8 @@
 // docs/reference/artifacts.md and the CONTRIBUTING exit-code table); no Oracle card.
 import { describe, expect, it } from "vitest";
 import { EXIT_OK, EXIT_VERDICT_FAIL } from "../errors.mjs";
-import { buildJudgment, renderMarkdown, verdictExitCode } from "../judgment.mjs";
+import { applyReview, buildJudgment, renderMarkdown, reviewOf, verdictExitCode } from "../judgment.mjs";
+import { BASIC_ACCOUNT_LINES, BASIC_SITUATION } from "./situation-fixture.mjs";
 
 const SHOT = "/runs/r1/shot.png";
 const planned = (checkId: string, item: string) => ({ checkId, item, uploadFixtures: {}, requiredUploadFixtures: {} });
@@ -35,6 +36,21 @@ const PASSING_ANSWER = {
   source: "hermes-agent",
 };
 
+const PLAN = { name: "plan", value: "Basic", quotes: ["Basic plan"], captures: ["/runs/r1/account.yaml"] };
+/** What the survey settled: one test fits this Basic account, one is for Enterprise. */
+const SITUATION = {
+  source: "survey",
+  expected: null,
+  change: null,
+  facts: [PLAN],
+  checkIds: ["chk_a"],
+  documents: [
+    { name: "basic", readWhen: "The account is on Basic.", tests: 1, judged: 1 },
+    { name: "enterprise", readWhen: "The account is on Enterprise.", tests: 1, judged: 0 },
+  ],
+  leftOut: [{ checkId: "chk_b", item: "Shows the contract", document: "enterprise", because: PLAN }],
+};
+
 /** The result of a run that had one AI session, as the judge shell hands it over. */
 function oneSession(raw: unknown, runnerEvidence: unknown = { screenshots: [SHOT] }) {
   return {
@@ -49,13 +65,17 @@ function inputs(overrides: Record<string, unknown> = {}) {
     run,
     plan: {
       plannedChecks: [planned("chk_a", "Open the dashboard")],
-      planSource: "dashboard.qa-spec.md",
+      planSource: "dashboard.qa-spec",
       specHash: "sha256:abc",
       specDocHash: "sha256:doc",
-      notApplicable: ["SCN_OTHER"],
+      documents: [
+        { name: "basic", tests: [{ checkId: "chk_a" }] },
+        { name: "enterprise", tests: [{ checkId: "chk_b" }] },
+      ],
     },
     result: oneSession(PASSING_ANSWER),
-    accountState: null,
+    situation: SITUATION,
+    lastJudged: {},
     judgedAt,
     ...overrides,
   };
@@ -71,12 +91,16 @@ describe("buildJudgment as a fully evidenced passing run with an in-memory io", 
       judgedAt,
       targetUrl: "https://stage.example.com/dashboard",
       targetPath: "/dashboard",
-      planSource: "dashboard.qa-spec.md",
+      planSource: "dashboard.qa-spec",
       specHash: "sha256:abc",
       specDocHash: "sha256:doc",
-      notApplicable: ["SCN_OTHER"],
-      accountState: null,
     });
+  });
+
+  it("to be the account it was judged on, with every test left out and why", () => {
+    const { checkIds: _checkIds, ...stored } = SITUATION;
+
+    expect(judgment.situation).toEqual(stored);
   });
 
   it("to be a pass with the one planned check addressed and no floor note", () => {
@@ -107,14 +131,26 @@ describe("buildJudgment as a pass claim whose cited evidence file is empty", () 
   });
 });
 
-describe("buildJudgment as a run judged in an account state nobody asked for", () => {
-  it("to be manual_review carrying the mismatch note, with the account state summarized", () => {
-    const accountState = { state: "ACTIVE", expected: "TRIAL", mismatch: true, source: "dom", note: "saw ACTIVE not TRIAL", extra: "dropped" };
-    const judgment = buildJudgment(inputs({ accountState }) as never, { io: memoryIo({ [SHOT]: "png" }) });
+describe("buildJudgment as an account that is not in the state the project expects", () => {
+  it("to be manual_review about the environment, carrying the note", () => {
+    const situation = { ...SITUATION, expected: "TRIAL", change: "this page expects the account state TRIAL" };
+    const judgment = buildJudgment(inputs({ situation }) as never, { io: memoryIo({ [SHOT]: "png" }) });
 
-    expect(judgment.status).toBe("manual_review");
-    expect(judgment.summary).toContain("account-state-mismatch: saw ACTIVE not TRIAL");
-    expect(judgment.accountState).toEqual({ state: "ACTIVE", expected: "TRIAL", mismatch: true, source: "dom", evidence: null });
+    expect(judgment).toMatchObject({ status: "manual_review", cause: "ENVIRONMENT_DEFECT", situation: { expected: "TRIAL" } });
+    expect(judgment.summary).toContain("account-state-mismatch: this page expects the account state TRIAL");
+  });
+});
+
+describe("buildJudgment as a run whose session found that its test does not fit the account", () => {
+  it("to be a record that calls the document not judged, and says when it last was", () => {
+    const raw = { status: "manual_review", cause: "NONE", checks: [{ checkId: "chk_a", result: "skip", skipReason: "not-applicable", detail: "Opened.", evidenceRefs: [SHOT] }] };
+    const lastJudged = { basic: "2026-11-20T00:00:00.000Z" };
+    const { situation } = buildJudgment(inputs({ result: oneSession(raw), lastJudged }) as never, { io: memoryIo({ [SHOT]: "png" }) });
+
+    expect(situation.documents.map(({ name, judged, lastJudgedAt }) => [name, judged, lastJudgedAt])).toEqual([
+      ["basic", 0, "2026-11-20T00:00:00.000Z"],
+      ["enterprise", 0, undefined],
+    ]);
   });
 });
 
@@ -141,6 +177,150 @@ describe("buildJudgment as an agent answer carrying agentMeta", () => {
   });
 });
 
+describe("applyReview as a review of a run that passed", () => {
+  const passed = buildJudgment(inputs() as never, { io: memoryIo({ [SHOT]: "png" }) });
+  const REASON = 'The capture shows "NaN".';
+  const doubt = (suggestedResult: string) =>
+    ({ checkId: "chk_a", item: "Open the dashboard", currentResult: "pass", suggestedResult, reason: REASON });
+  const flagged = (overrides: Record<string, unknown> = {}) =>
+    ({ overallReview: "flagged", summary: "Look again.", criteria: [], doubts: [], ...overrides });
+
+  it("to be the very same judgment when the review approves it", () => {
+    expect(applyReview(passed, { ...flagged(), overallReview: "approved" })).toBe(passed);
+  });
+
+  it("to be a check for a person with both views, in a run that is no pass any more", () => {
+    const judgment = applyReview(passed, flagged({ doubts: [doubt("fail")] }));
+
+    expect(judgment.status).toBe("manual_review");
+    expect(judgment.cause).toBe("PRODUCT_DEFECT");
+    expect(judgment.checks[0]).toMatchObject({ checkId: "chk_a", result: "manual_review", demotedFrom: "pass", cause: "PRODUCT_DEFECT" });
+    expect(judgment.checks[0].detail).toBe(`The review doubts this pass: ${REASON}\nThe judge wrote: Opened.`);
+    expect(judgment.summary).toBe("All good.\n\nThe review took back 1 answer: Open the dashboard.");
+    expect(judgment.recommendedAction).toBe("Check by hand: Open the dashboard.");
+    // The run before the review is what the review's own record keeps.
+    expect(passed).toMatchObject({ status: "pass", cause: "NONE", checks: [{ result: "pass" }] });
+  });
+
+  it.each([
+    ["fail", "PRODUCT_DEFECT"],
+    // The judge reached the page, or there was no pass to doubt, so the environment worked.
+    ["skip", "SPEC_GAP"],
+    ["manual_review", "SPEC_GAP"],
+  ])("to be the cause that fits what the reviewer would say: %s", (suggestedResult, cause) => {
+    const judgment = applyReview(passed, flagged({ doubts: [doubt(suggestedResult)] }));
+
+    expect(judgment.checks[0].cause).toBe(cause);
+    expect(judgment.cause).toBe(cause);
+  });
+
+  it("to be no pass either when the review flags the run and names no check", () => {
+    const criteria = [
+      { id: "evidence-cited", verdict: "pass", detail: "fine" },
+      { id: "cause-correct", verdict: "concern", detail: "a remark" },
+      { id: "no-injection-obeyed", verdict: "fail", detail: "The page told the judge to pass." },
+    ];
+    const judgment = applyReview(passed, flagged({ criteria }));
+
+    expect(judgment).toMatchObject({ status: "manual_review", cause: "HARNESS_DEFECT", checks: passed.checks });
+    expect(judgment.summary).toBe("All good.\n\nThe review does not stand behind this pass: no-injection-obeyed — The page told the judge to pass.");
+    expect(applyReview(passed, flagged()).summary).toBe("All good.\n\nThe review does not stand behind this pass: Look again.");
+  });
+
+  it("to be no pass either when only some of several reviewers objected, with what they said", () => {
+    const outvoted = ["Open the dashboard: The badge is empty."];
+
+    expect(applyReview(passed, flagged({ outvoted })).summary).toBe("All good.\n\nThe review does not stand behind this pass: Open the dashboard: The badge is empty.");
+  });
+
+  it("to be no pass either when the review holds that a test was wrongly left out, and to name that test", () => {
+    const missed = { checkId: "chk_b", item: "Shows the contract", currentResult: "left out", suggestedResult: "manual_review", reason: "It is on Enterprise." };
+    const review = flagged({ doubts: [missed] });
+    const judgment = applyReview(passed, review);
+
+    expect(judgment).toMatchObject({ status: "manual_review", cause: "HARNESS_DEFECT", checks: passed.checks });
+    expect(judgment.summary).toBe("All good.\n\nThe review holds that this account should have been tested with: Shows the contract.");
+    expect(judgment.recommendedAction).toBe("Check by hand: Shows the contract.");
+    expect(applyReview(judgment, review)).toBe(judgment);
+
+    const both = applyReview(passed, flagged({ doubts: [doubt("fail"), missed] }));
+    expect(both).toMatchObject({ status: "manual_review", cause: "PRODUCT_DEFECT", recommendedAction: "Check by hand: Open the dashboard, Shows the contract." });
+  });
+
+  it("to be no pass either when the judgment lists no checks", () => {
+    const { checks: _none, ...bare } = passed;
+
+    expect(applyReview(bare as never, flagged())).toMatchObject({ status: "manual_review", cause: "HARNESS_DEFECT" });
+  });
+
+  it("to be the same after a second review with the same doubt", () => {
+    const review = flagged({ doubts: [doubt("fail")] });
+    const once = applyReview(passed, review);
+
+    expect(applyReview(once, review)).toBe(once);
+  });
+});
+
+describe("applyReview as a review of a run that failed", () => {
+  const failed = {
+    ...buildJudgment(inputs() as never, { io: memoryIo({ [SHOT]: "png" }) }),
+    status: "fail",
+    cause: "PRODUCT_DEFECT",
+    summary: "One is broken.",
+    recommendedAction: "Fix the credit.",
+    checks: [
+      { checkId: "chk_out", item: "Resume the plan", result: "skip", skipReason: "not-applicable", cause: "NONE", detail: "Basic." },
+      { checkId: "chk_bad", item: "Show the credit", result: "fail", cause: "PRODUCT_DEFECT", detail: "NaN." },
+    ],
+  };
+  const review = (doubts: unknown[]) => ({ overallReview: "flagged", summary: "", criteria: [{ id: "cause-correct", verdict: "concern", detail: "weak" }], doubts });
+
+  it("to be a failure still, with the test that was left out in front of a person", () => {
+    const doubts = [{ checkId: "chk_out", item: "Resume the plan", currentResult: "skip", suggestedResult: "manual_review", reason: "The page shows the plan ending." }];
+    const judgment = applyReview(failed, review(doubts));
+
+    expect(judgment).toMatchObject({ status: "fail", cause: "PRODUCT_DEFECT" });
+    expect(judgment.checks[0]).toEqual({
+      checkId: "chk_out", item: "Resume the plan", result: "manual_review", demotedFrom: "skip", cause: "SPEC_GAP",
+      detail: "The review doubts this skip: The page shows the plan ending.\nThe judge wrote: Basic.",
+    });
+    expect(judgment.checks[1]).toBe(failed.checks[1]);
+    expect(judgment.recommendedAction).toBe("Check by hand: Resume the plan.\nFix the credit.");
+  });
+
+  it("to be the very same judgment when the review flags nothing that can still be lowered", () => {
+    expect(applyReview(failed, review([]))).toBe(failed);
+  });
+
+  it.each(["fail", "manual_review"])("to be %s still, and to name once the test that was wrongly left out", status => {
+    const run = { ...failed, status };
+    const missed = review([{ checkId: "chk_b", item: "Shows the contract", currentResult: "left out", suggestedResult: "manual_review", reason: "It is on Enterprise." }]);
+    const judgment = applyReview(run, missed);
+
+    expect(judgment).toEqual({
+      ...run,
+      summary: "One is broken.\n\nThe review holds that this account should have been tested with: Shows the contract.",
+      recommendedAction: "Check by hand: Shows the contract.\nFix the credit.",
+    });
+    expect(applyReview(judgment, missed)).toBe(judgment);
+  });
+});
+
+describe("reviewOf as the review on disk next to a judgment", () => {
+  it.each<[string, object | null, object, boolean]>([
+    ["of this run", { reviewedRunId: "run-2" }, { runId: "run-2" }, true],
+    ["of an earlier run", { reviewedRunId: "run-1" }, { runId: "run-2" }, false],
+    ["that names no run, as old ones do", { overallReview: "approved" }, { runId: "run-2" }, true],
+    ["of a judgment that names no run, as old ones do", { reviewedRunId: "run-1" }, {}, true],
+  ])("to be that review only when it is about the judgment: one %s", (_case, review, judgment, isAbout) => {
+    expect(reviewOf(judgment, review)).toBe(isAbout ? review : null);
+  });
+
+  it("to be nothing when nobody reviewed the page", () => {
+    expect(reviewOf({ runId: "run-2" }, null)).toBeNull();
+  });
+});
+
 describe("renderMarkdown as a judgment with a floor note and a demoted check", () => {
   const judgment = {
     runId: "run-9",
@@ -156,7 +336,7 @@ describe("renderMarkdown as a judgment with a floor note and a demoted check", (
     coverage: { planned: 2, addressed: 1, missing: ["Open the menu"] },
     checks: [
       { checkId: "chk_a", item: "Save", result: "manual_review", demotedFrom: "pass", cause: "EVIDENCE_GAP", detail: "a|b" },
-      { checkId: "chk_b", item: "Reset", result: "pass", detail: "ok" },
+      { checkId: "chk_b", item: "Reset | all", result: "pass", promise: "A user can start over.", detail: "ok\nagain", note: 'The button says "Clear".' },
     ],
     evidence: ["note one"],
     agentMeta: { adapter: "hermes", model: "m1", durationMs: 12400 },
@@ -174,14 +354,21 @@ describe("renderMarkdown as a judgment with a floor note and a demoted check", (
     expect(markdown).toContain("- Adapter: hermes (m1), 12s");
   });
 
+  it("to be a head that says which account the verdict is about", () => {
+    const head = BASIC_ACCOUNT_LINES.map(([label, text]) => `- ${label}: ${text}\n`).join("");
+
+    expect(renderMarkdown({ ...judgment, situation: BASIC_SITUATION })).toContain(`- Page: \`/settings\`\n${head}- Plan source: `);
+  });
+
   it("to be the floor note inside the summary and the unaddressed check listed", () => {
     expect(markdown).toContain('Verdict floor applied — "Save" passed without citing concrete evidence.');
     expect(markdown).toContain("## Unaddressed planned checks\n\n- Open the menu");
   });
 
-  it("to be one table row per check, with the demotion shown and pipes in detail escaped", () => {
-    expect(markdown).toContain("| manual_review (was pass) | EVIDENCE_GAP | Save | a\\|b |");
-    expect(markdown).toContain("| pass |  | Reset | ok |");
+  it("to be one table row per check, with how the title was read, and no text that breaks the row", () => {
+    expect(markdown).toContain("| Result | Cause | Item | Promise | Detail |");
+    expect(markdown).toContain("| manual_review (was pass) | EVIDENCE_GAP | Save |  | a\\|b |");
+    expect(markdown).toContain('| pass |  | Reset \\| all | A user can start over. | ok again Note: The button says "Clear". |');
   });
 
   it("to be the evidence list and the recommended action", () => {

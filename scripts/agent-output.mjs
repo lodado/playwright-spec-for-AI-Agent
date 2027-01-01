@@ -272,6 +272,13 @@ export function redactSensitiveText(text, secrets = []) {
     );
 }
 
+const EMAIL_ADDRESS = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.(?:[a-z]{2,}|\p{L}{2,})/giu;
+
+/** For a text that reaches people who have no business with the account it speaks of. */
+export function maskEmailAddresses(text) {
+  return text.replace(EMAIL_ADDRESS, "[email address]");
+}
+
 /** Stage-specific artifact keys, one per pipeline stage. */
 export function resolveAgentQueryPath(paths) {
   return (

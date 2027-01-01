@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeAdapter, runAgentAsync } from "../ai-agent-adapter.mjs";
 import { closedInside, installRoot, probeCodexSandbox } from "../codex-runner.mjs";
 import { servesQaBrowserTools } from "../qa-browser-tools.mjs";
+import { refusalOf } from "../qa-browser.mjs";
 import { installFakeClis } from "./fake-ai-cli.mjs";
 
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -132,6 +133,16 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     expect(stdin).toContain(`"${join(scripts, "qa-checkpoint.mjs")}"`);
   });
 
+  it("to be told only commands that the browser script accepts, and how to see where a link leads", async () => {
+    use(cli);
+
+    await runAgentAsync("q", null, BROWSE);
+
+    const named = fake.call(cli).stdin.match(/^Commands: (.*)$/m)![1].split(" | ").map(command => command.replace(/ \(.*\)$/, ""));
+    expect(named.filter(command => refusalOf(command.split(" ")))).toEqual([]);
+    expect(named).toContain("get attr @eN href");
+  });
+
   it.each([
     ["is not installed", { [cli]: null }, 3, "command not found", /sign in with/],
     ["gives an answer that is not JSON", { [cli]: "not json" }, 4, "did not return valid JSON", /./],
@@ -147,7 +158,7 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
 });
 
 describe("the claude adapter as a CLI that must not leave its limits", () => {
-  it("to be only the runner's three scripts in a browser stage, whatever the operator's settings allow", async () => {
+  it("to be only the runner's four scripts in a browser stage, whatever the operator's settings allow", async () => {
     use("claude");
 
     await runAgentAsync("q", null, BROWSE);
@@ -159,8 +170,8 @@ describe("the claude adapter as a CLI that must not leave its limits", () => {
     expect(args).toContain("--strict-mcp-config");
     expect(after(args, "--tools")).toBe("Bash");
     const allowed: string[] = args.slice(args.indexOf("--allowedTools") + 1);
-    expect(allowed).toHaveLength(6);
-    for (const rule of allowed) expect(rule).toMatch(/^Bash\(.*\/(qa-browser|qa-checkpoint|qa-upload-fixture)\.mjs"? \*\)$/);
+    expect(allowed).toHaveLength(8);
+    for (const rule of allowed) expect(rule).toMatch(/^Bash\(.*\/(qa-browser|qa-checkpoint|qa-upload-fixture|qa-read-document)\.mjs"? \*\)$/);
   });
 
   it("to be no tool at all in a text stage", async () => {

@@ -23,6 +23,7 @@ import {
   isPlaceholderBaseUrl,
 } from "./hermes-qa-project-config.mjs";
 import { readArtifact } from "./artifact-schema.mjs";
+import { reviewOf } from "./judgment.mjs";
 import { appendRunEvent } from "./qa-run-ledger.mjs";
 import { ledgerIo } from "./node-io.mjs";
 import {
@@ -31,11 +32,14 @@ import {
   runMain,
   UsageError,
 } from "./errors.mjs";
+import { situationLines, summarizeSituation } from "./situation-report.mjs";
 
 const NOTIFY_MODES = ["failures", "always", "never"];
 const MAX_CHECKS = 10;
 const MAX_DETAIL = 150;
 const MAX_EVIDENCE = 5;
+/** Slack refuses a whole post over one section that is longer. */
+const MAX_SECTION = 3000;
 
 const STATUS_LABELS = {
   pass: "PASS",
@@ -138,8 +142,19 @@ export function selectAlertChecks(checks, ackedItems = new Set()) {
   return { visible, ackedCount: failing.length - visible.length };
 }
 
+/** `text` is escaped already, so a cut must not leave half an escape behind. */
 function section(text) {
-  return { type: "section", text: { type: "mrkdwn", text } };
+  const fitting = text.length > MAX_SECTION
+    ? `${text.slice(0, MAX_SECTION - 1).replace(/&[a-z]*$/, "")}…`
+    : text;
+  return { type: "section", text: { type: "mrkdwn", text: fitting } };
+}
+
+/** Which account the verdict is about, and what nobody judged on it. */
+function situationText(judgment) {
+  return situationLines(summarizeSituation(judgment))
+    .map(([label, text]) => `*${label}:* ${escapeMrkdwn(text)}`)
+    .join("\n");
 }
 
 function runIdentity(judgment) {
@@ -170,16 +185,19 @@ function footerContext(page, judgment) {
 }
 
 function reviewField(review) {
-  const overall = escapeMrkdwn(review?.overallReview ?? "unknown");
-  const flagged = (review?.criteria ?? [])
-    .filter(
-      criterion =>
-        criterion?.verdict === "fail" || criterion?.verdict === "concern"
-    )
-    .map(criterion => escapeMrkdwn(criterion?.title ?? criterion?.id ?? "criterion"));
-  return `*Judge review:* ${overall}${
-    flagged.length ? ` — flagged: ${flagged.join(", ")}` : ""
-  }`;
+  const scored = wanted =>
+    (review?.criteria ?? [])
+      .filter(criterion => criterion?.verdict === wanted)
+      .map(criterion => criterion?.title ?? criterion?.id ?? "criterion");
+  const lists = [
+    ["failed", scored("fail")],
+    ["remarks on", scored("concern")],
+    ["no second look at", review?.unchecked ?? []],
+  ];
+  return [
+    `*Judge review:* ${escapeMrkdwn(review?.overallReview ?? "unknown")}`,
+    ...lists.filter(([, names]) => names.length).map(([label, names]) => `${label}: ${names.map(escapeMrkdwn).join(", ")}`),
+  ].join(" — ");
 }
 
 /**
@@ -190,11 +208,13 @@ export function buildPayload({
   page,
   targetPath = "/",
   judgment,
-  review = null,
+  review: reviewOnDisk = null,
   acks = [],
   baseUrl = "",
   runUrl = "",
 }) {
+  const review = reviewOf(judgment, reviewOnDisk);
+  const situation = situationText(judgment);
   const status =
     typeof judgment?.status === "string" ? judgment.status : "unknown";
   const label = statusLabel(status);
@@ -209,7 +229,8 @@ export function buildPayload({
   }`;
 
   // A green run is only ever posted under --notify=always, where the point is
-  // "the cron fired and found nothing" — one line, not a report.
+  // "the cron fired and found nothing" — one line and the account it holds for,
+  // not a report.
   if (status === "pass") {
     const identity = runIdentity(judgment);
     return {
@@ -219,7 +240,7 @@ export function buildPayload({
         section(
           `*${escapeMrkdwn(headline)}* • ${targetLink(baseUrl, targetPath)}${
             identity ? ` • ${identity}` : ""
-          }`
+          }${situation ? `\n${situation}` : ""}`
         ),
       ],
     };
@@ -245,6 +266,7 @@ export function buildPayload({
           },
         ],
       },
+      ...(situation ? [section(situation)] : []),
       section(`*Summary:*\n${escapeMrkdwn(judgment?.summary ?? status)}`),
       ...(shown.length
         ? [

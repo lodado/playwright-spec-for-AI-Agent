@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   applySpecDocUpdate,
-  assertSpecDocCurrent,
-  compareSpecDoc,
-  currentDocTests,
+  assertSpecDocsCurrent,
+  compareSpecDocs,
   planSpecDocUpdate,
   renderRunCopy,
   unwrittenCheckIds,
-} from "../qa-spec-doc.mjs";
+} from "../qa-spec-doc-set.mjs";
+import { currentDocTests } from "../qa-spec-doc.mjs";
 import { parseSpecFile } from "../spec-annotation-reader.mjs";
 import { UsageError } from "../errors.mjs";
 
+// The blocks of one document. How a page's tests are split over documents is in qa-spec-doc-set.test.ts.
 const FILE = "billing.spec.ts";
 
 function source({
@@ -44,12 +45,26 @@ const BODY = {
     "Given: the billing page is open\nWhen: press Export\nThen: a message says the export started\nNever: no message appears",
 } as Record<string, string>;
 
-function write(markdown: string | null, tests: ReturnType<typeof testsOf>, options = {}) {
+type Tests = ReturnType<typeof testsOf>;
+
+/** The page's documents when all of its tests are in this one. */
+const only = (markdown: string) => [{ name: "billing", markdown }];
+const compareSpecDoc = (markdown: string | null, tests: Tests) => compareSpecDocs(markdown === null ? [] : only(markdown), tests);
+const assertSpecDocCurrent = (markdown: string | null, tests: Tests, where: { page: string; path: string }) =>
+  assertSpecDocsCurrent(markdown === null ? [] : only(markdown), tests, where);
+
+function apply(markdown: string | null, tests: Tests, update: ReturnType<typeof planSpecDocUpdate>, written: Map<string, { body: string; placeholder?: boolean }>) {
+  const heads = new Map(update.lines.map(line => [line.id, { name: "billing", readWhen: "always" }]));
+  return applySpecDocUpdate(compareSpecDoc(markdown, tests), { page: "billing", update, written, heads }).files;
+}
+
+function write(markdown: string | null, tests: Tests, options = {}) {
   const update = planSpecDocUpdate(compareSpecDoc(markdown, tests), options);
   const written = new Map(
     update.write.map(test => [test.checkId, { body: BODY[test.title] ?? `Given: g\nWhen: w\nThen: t\nNever: n; mutations: 0` }])
   );
-  return { update, markdown: applySpecDocUpdate(markdown, { page: "billing", tests, update, written }) };
+  const files = apply(markdown, tests, update, written);
+  return { update, files, markdown: files.map(file => file.markdown).join("") };
 }
 
 /** The document as `spec-doc` leaves it for the unmodified source. */
@@ -76,14 +91,21 @@ describe("the spec document of a page that has none yet", () => {
     expect(blockOf(markdown, "exports the invoices")).toContain("Policy: safe-interaction · Source: billing.spec.ts");
   });
 
-  it("to be refused by the judge, naming the command that writes it", () => {
-    expect(() => assertSpecDocCurrent(null, testsOf(source()), { page: "billing", path: "e2e/billing.qa-spec.md" })).toThrow(UsageError);
-    try {
-      assertSpecDocCurrent(null, testsOf(source()), { page: "billing", path: "e2e/billing.qa-spec.md" });
-    } catch (error) {
-      expect((error as UsageError).message).toContain("e2e/billing.qa-spec.md");
-      expect((error as UsageError).hint).toContain("spec-doc --page=billing");
-    }
+  // A formatter joins lines that no blank line keeps apart, and four sentences in one are none.
+  it("to keep every sentence and comment a paragraph of its own, and the agent's own lines together", () => {
+    const tests = testsOf(source()).slice(0, 1);
+    const body = "**Given:** the page is open\n- with two invoices\nWhen: read the dates\n\nThen: the newest is first. mutations: 0\nNever: an older one is above it";
+    const [{ markdown }] = apply(null, tests, planSpecDocUpdate(compareSpecDoc(null, tests), {}), new Map([[tests[0].checkId, { body }]]));
+    const block = blockOf(markdown, "lists invoices newest first");
+
+    expect(block.slice(block.indexOf(" -->") + 4)).toBe([
+      "", "", "Policy: readonly · Source: billing.spec.ts",
+      "", "**Given:** the page is open", "- with two invoices",
+      "", "When: read the dates",
+      "", "Then: the newest is first. mutations: 0",
+      "", "Never: an older one is above it", "",
+    ].join("\n"));
+    expect(markdown).toMatch(/<!-- qa-spec-doc \{.*\} -->\n\nRead when: always\n\n> /);
   });
 });
 
@@ -118,8 +140,8 @@ describe("the spec document after one test body changes", () => {
   });
 
   it("to keep the notes a person wrote outside the blocks", () => {
-    const before = freshDoc().replace("## ACTIVE", "Reviewed by QA.\n\n## ACTIVE");
-    expect(write(before, changed()).markdown).toContain("Reviewed by QA.\n\n## ACTIVE");
+    const before = freshDoc().replace("### ACTIVE", "Reviewed by QA.\n\n### ACTIVE");
+    expect(write(before, changed()).markdown).toContain("Reviewed by QA.\n\n### ACTIVE");
   });
 
   it("to be refused by the judge, naming the changed test and not the other", () => {
@@ -195,10 +217,12 @@ describe("tests that are added or deleted", () => {
 `;
 
   it("to add only the new test's block, after its scenario's blocks", () => {
+    // The comment above `Read when` names the tests the line was written for, so it changes too.
+    const fromReadWhen = (text: string) => text.slice(text.indexOf("Read when:"));
     const before = freshDoc();
     const { update, markdown } = write(before, testsOf(source({ extra: EXTRA })));
     expect(titles(update.write)).toEqual(["shows the total"]);
-    expect(markdown.startsWith(before.trimEnd())).toBe(true);
+    expect(fromReadWhen(markdown).startsWith(fromReadWhen(before).trimEnd())).toBe(true);
     expect(markdown.indexOf("### ACTIVE — shows the total")).toBeGreaterThan(markdown.indexOf("### ACTIVE — exports the invoices"));
   });
 
@@ -262,11 +286,11 @@ describe("a block the agent failed to write", () => {
     const tests = testsOf(source());
     const update = planSpecDocUpdate(compareSpecDoc(null, tests), {});
     const written = new Map(tests.map((test, index) => [test.checkId, { body: "Given: a\nWhen: b\nThen: c\nNever: d; mutations: 0", placeholder: index === 0 }]));
-    const markdown = applySpecDocUpdate(null, { page: "billing", tests, update, written });
+    const [{ markdown }] = apply(null, tests, update, written);
     expect(() => assertSpecDocCurrent(markdown, tests, { page: "billing", path: "x" })).not.toThrow();
     expect(titles(planSpecDocUpdate(compareSpecDoc(markdown, tests), {}).write)).toEqual(["lists invoices newest first"]);
-    expect(unwrittenCheckIds(markdown)).toEqual([tests[0].checkId]);
-    expect(unwrittenCheckIds(markdown.replace("Given: a", "Given: the billing page is open"))).toEqual([]);
+    expect(unwrittenCheckIds(only(markdown))).toEqual([tests[0].checkId]);
+    expect(unwrittenCheckIds(only(markdown.replace("Given: a", "Given: the billing page is open")))).toEqual([]);
   });
 });
 
@@ -285,8 +309,8 @@ describe("--force", () => {
 
 describe("the copy an agent reads", () => {
   it("to carry the sentences without the bookkeeping comments", () => {
-    const copy = renderRunCopy(freshDoc());
-    expect(copy).toContain("Then: the newest invoice is first. mutations: 0");
+    const copy = renderRunCopy(only(freshDoc()));
+    expect(copy).toContain("When: read the invoice dates\nThen: the newest invoice is first. mutations: 0\n");
     expect(copy).not.toContain("<!-- qa-spec");
     expect(copy).not.toContain("sha256:");
   });
@@ -299,11 +323,11 @@ describe("a check identity", () => {
       { scenarios: [parseSpecFile("a.spec.ts", source()), parseSpecFile("b.spec.ts", second)] },
       { "a.spec.ts": source(), "b.spec.ts": second }
     );
-    const { markdown } = write(null, tests);
+    const { files, markdown } = write(null, tests);
     expect(new Set(tests.map(test => test.checkId)).size).toBe(4);
     expect(markdown).toContain("### ACTIVE — exports the invoices");
     expect(markdown).toContain("### FREE — exports the invoices");
-    expect(write(markdown, tests).update.write).toEqual([]);
+    expect(planSpecDocUpdate(compareSpecDocs(files, tests), {}).write).toEqual([]);
   });
 
   it("to change the policy fingerprint when the annotation changes", () => {

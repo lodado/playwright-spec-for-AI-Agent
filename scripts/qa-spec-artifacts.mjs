@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { UsageError } from "./errors.mjs";
 import {
@@ -17,6 +17,42 @@ export function loadSpecSourceFiles(specDir) {
     result[file] = readFileSync(join(specDir, file), "utf8");
   }
   return result;
+}
+
+/**
+ * Every Markdown file of a page's document folder, notes included. None when the
+ * page has no folder yet.
+ *
+ * @param {string} dir
+ * @returns {import("./qa-spec-doc.mjs").SpecDocFile[]}
+ */
+export function loadSpecDocs(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter(file => file.endsWith(".md") && !file.startsWith("."))
+    .sort()
+    .map(file => ({ name: file.slice(0, -".md".length), markdown: readFileSync(join(dir, file), "utf8") }));
+}
+
+/**
+ * Write what an update changed: files that read the same as `before` are not
+ * touched. An agent works on an update for minutes, so a file that somebody
+ * changed in the meantime stops all of it.
+ */
+export function saveSpecDocs(dir, before, { files, deleted }) {
+  const read = new Map(before.map(file => [file.name, file.markdown]));
+  const onDisk = new Map(loadSpecDocs(dir).map(file => [file.name, file.markdown]));
+  const changed = files.filter(file => read.get(file.name) !== file.markdown);
+  const overtaken = [...changed.map(file => file.name), ...deleted].filter(name => onDisk.get(name) !== read.get(name));
+  if (overtaken.length > 0) {
+    throw new UsageError(`Somebody changed ${overtaken.map(name => `${name}.md`).join(", ")} in ${dir} during this run.`, {
+      hint: "Nothing was written. Run the command again to start from the files as they are now.",
+    });
+  }
+  // A new file may differ from a deleted one only in case, and on macOS and Windows that is the same file.
+  for (const name of deleted) rmSync(join(dir, `${name}.md`));
+  if (changed.length > 0) mkdirSync(dir, { recursive: true });
+  for (const { name, markdown } of changed) writeFileSync(join(dir, `${name}.md`), markdown);
 }
 
 /**

@@ -21,7 +21,7 @@ import { run as reviewRun } from "../run-hermes-judge-review.mjs";
 import { hashSpecDefinition } from "../spec-hash.mjs";
 import { hashSpecSources, loadSpecSourceFiles } from "../qa-spec-artifacts.mjs";
 import { SPEC_READER_VERSION } from "../spec-annotation-reader.mjs";
-import { writeCurrentSpecDoc } from "./spec-doc-fixture.mjs";
+import { writeCurrentSpecDocs } from "./spec-doc-fixture.mjs";
 
 export const FIXED_NOW = "2026-01-01T00:00:00.000Z";
 
@@ -128,10 +128,10 @@ export function makeProject() {
   return { root, outputDir, config, argv: [`--config=${config}`, `--project-root=${root}`, "--page=demo"] };
 }
 
-/** Writes a current spec document and the `spec` artifact; `stamp` is what the artifact says about the spec files. */
+/** Writes current spec documents and the `spec` artifact; `stamp` is what the artifact says about the spec files. */
 function writeJudgeInputs(project, stamp) {
   const specDir = join(project.root, "specs");
-  writeCurrentSpecDoc(join(specDir, "demo.qa-spec.md"), {
+  writeCurrentSpecDocs(join(specDir, "demo.qa-spec"), {
     page: "demo",
     definition: SPEC_DEFINITION,
     sources: loadSpecSourceFiles(specDir),

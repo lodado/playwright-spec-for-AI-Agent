@@ -128,8 +128,12 @@ export async function importChromium() {
   }
 }
 
+/**
+ * What went wrong. Playwright's messages repeat addresses, and one can carry the
+ * key of a hosted browser or the code of a login.
+ */
 function describe(error) {
-  return error?.message ?? String(error);
+  return (error?.message ?? String(error)).replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, browserAddress);
 }
 
 function normalizeOrigins(origins) {
@@ -163,11 +167,6 @@ export function browserAddress(address) {
   return origin && origin !== "null" ? origin : "the configured address";
 }
 
-/** Playwright's messages repeat the address it tried, more than once. */
-function withoutBrowserKeys(text) {
-  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, browserAddress);
-}
-
 /**
  * The tabs a capture may use. An agent can open a tab with a text of its own
  * choice, and a capture is what its quotes are checked against. A project can
@@ -180,30 +179,84 @@ function siteTabs(context, siteOrigins) {
 }
 
 /**
- * What is open in the operator's browser that the run has no business with,
- * except the browser's own pages, such as a new tab. A local file is named by
- * its scheme only: its path is nobody else's business either.
+ * Whether a tab shows what the run has no business with. The browser's own
+ * pages, such as a new tab or the one for an address that did not load, are fine.
+ */
+function isForeign(address, site) {
+  return site.size > 0 && address !== "" && !/^(?:about|chrome|chrome-error|edge):/i.test(address) && !site.has(originOf(address));
+}
+
+/**
+ * What else is open in the operator's browser. A local file is named by its
+ * scheme only: its path is nobody else's business either.
  */
 function otherSites(browser, siteOrigins) {
   const site = normalizeOrigins(siteOrigins);
-  if (site.size === 0) return [];
   const others = browser.contexts().flatMap(context => context.pages()).map(page => page.url())
-    .filter(address => address !== "" && !/^(?:about|chrome|edge):/i.test(address) && !site.has(originOf(address)))
+    .filter(address => isForeign(address, site))
     .map(address => /^https?:/i.test(address) ? originOf(address) : `a ${address.slice(0, address.indexOf(":") + 1)} page`);
   return [...new Set(others)];
+}
+
+/**
+ * Leaves the operator's browser as the next session needs it, which refuses a
+ * tab on another site and captures every tab of this one. A tab that opened in
+ * the meantime goes, and one of the operator's that was led away is emptied. One
+ * tab always stays, because Chrome quits with its last.
+ *
+ * @returns {Promise<string[]>} what did not work
+ */
+async function leaveTabs(context, { operatorTabs, siteOrigins }) {
+  const site = normalizeOrigins(siteOrigins);
+  const open = context.pages();
+  const own = open.filter(page => operatorTabs.includes(page));
+  const staying = own.length ? own : open.slice(0, 1);
+  const failures = [];
+  for (const page of open) {
+    try {
+      if (!staying.includes(page)) await page.close();
+      else if (isForeign(page.url(), site)) await page.goto("about:blank");
+    } catch (error) {
+      failures.push(`tab: ${describe(error)}`);
+    }
+  }
+  return failures;
 }
 
 function isMainFrameNavigation(request) {
   try {
     return request.isNavigationRequest() && !request.frame().parentFrame();
   } catch {
+    // The first request of a new tab comes before the tab has a frame.
     return false;
   }
 }
 
 /**
+ * Puts on record where a tab arrived past the guard, which stops neither a
+ * redirect (Playwright hands a route only the request that it answers) nor a link
+ * that opens another site in a new tab. It fails no run: an expired login ends on
+ * the page of an identity provider, and that says nothing about the product.
+ */
+function recordArrivalsOffSite(context, { allowed, violations }) {
+  const record = address => {
+    if (!/^https?:/i.test(address) || allowed.has(originOf(address))) return;
+    violations.push({ kind: "off-origin-redirect", detail: reportableUrl(address) });
+  };
+  const watch = page => page.on("framenavigated", frame => {
+    if (!frame.parentFrame()) record(frame.url());
+  });
+  context.pages().forEach(watch);
+  context.on("page", page => {
+    watch(page);
+    // A tab that a link opened is announced when it has arrived already.
+    record(page.url());
+  });
+}
+
+/**
  * Origin pinning and mutation blocking at the browser layer. A prompt-injected
- * page can talk an agent into navigating anywhere; it cannot talk its way past
+ * page can talk an agent into opening any address; it cannot talk its way past
  * an aborted request.
  *
  * ponytail: interception is serviced by this process's event loop, and the
@@ -217,6 +270,7 @@ async function installRequestGuards(
   { allowedOrigins, blockMutations, violations }
 ) {
   const allowed = normalizeOrigins(allowedOrigins);
+  if (allowed.size > 0) recordArrivalsOffSite(context, { allowed, violations });
   await context.route("**/*", async route => {
     const request = route.request();
     try {
@@ -461,9 +515,10 @@ async function launchIntoProfile(profileDir, {
  *
  * Evidence is thinner than a runner-launched context: tracing and per-page
  * capture work, HAR does not, because `recordHar` is a launch-time option and
- * this context already exists. `close()` disconnects; it never closes the
- * operator's browser. The request guards cover every tab of that browser while
- * the run is connected, because the agent can switch between them.
+ * this context already exists. `close()` closes the tabs that opened since and
+ * disconnects; it never closes the operator's browser. The request guards cover
+ * every tab of that browser while the run is connected, because the agent can
+ * switch between them.
  */
 export async function connectExistingBrowser({
   cdpUrl,
@@ -496,7 +551,7 @@ export async function connectExistingBrowser({
     browser = await chromium.connectOverCDP(cdpUrl);
   } catch (cause) {
     throw new EnvironmentError(
-      `Could not attach to a browser at ${browserAddress(cdpUrl)}: ${withoutBrowserKeys(describe(cause))}`,
+      `Could not attach to a browser at ${browserAddress(cdpUrl)}: ${describe(cause)}`,
       {
         hint: [
           "Start Chrome with a dedicated profile and remote debugging, sign in there, then re-run:",
@@ -519,6 +574,7 @@ export async function connectExistingBrowser({
   }
 
   const context = browser.contexts()[0] ?? (await browser.newContext());
+  const operatorTabs = context.pages();
   if (allowedOrigins.length > 0 || blockMutations) {
     try {
       await installRequestGuards(context, { allowedOrigins, blockMutations, violations: evidence.violations });
@@ -573,6 +629,10 @@ export async function connectExistingBrowser({
         evidence.tracePath = null;
       }
     }
+    const seen = evidence.violations.length;
+    const failures = await leaveTabs(context, { operatorTabs, siteOrigins });
+    // What a page sends while it is left is not the agent's doing.
+    evidence.violations.splice(seen, Infinity, ...failures.map(detail => ({ kind: "session-close-failed", detail })));
     try {
       // Disconnects the client. The operator's browser keeps running — we did
       // not launch it, so it is not ours to close.

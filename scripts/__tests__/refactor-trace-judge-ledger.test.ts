@@ -48,7 +48,16 @@ vi.mock("../qa-spec-artifacts.mjs", () => ({
 
 vi.mock("../resolve-spec-for-judge.mjs", () => ({
   resolveSpecForJudge: mocks.resolveSpecForJudge,
-  readSpecDocument: () => ({ source: "dashboard.qa-spec.md", hash: "sha256:doc", planFor: () => "### ACTIVE — a check" }),
+  readSpecDocuments: (_page: string, definition: unknown) => ({
+    source: "dashboard.qa-spec",
+    hash: "sha256:doc",
+    planFor: () => "### ACTIVE — a check",
+    documents: [{
+      name: "dashboard",
+      readWhen: "always",
+      tests: buildBrowseChecklist(definition).map(({ checkId, scenarioId, title }) => ({ checkId, scenarioId, title, context: [], given: "" })),
+    }],
+  }),
 }));
 
 import { main } from "../run-hermes-page-judge.mjs";

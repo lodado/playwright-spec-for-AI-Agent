@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { finalizeAgentRun, writeAgentQueryArtifact } from "./agent-output.mjs";
 import { AgentOutputError, EnvironmentError } from "./errors.mjs";
+import { REVIEW_CRITERIA } from "./normalize-judge-review.mjs";
 
 /**
  * Offline adapter: canned but shape-correct stage output, no network and no
@@ -9,7 +10,7 @@ import { AgentOutputError, EnvironmentError } from "./errors.mjs";
  * possible. Point QA_FIXTURE_DIR at a directory of <stage>.json files to
  * replay your own recorded responses instead.
  */
-export const FIXTURE_STAGES = ["abstract", "detect", "judge", "review"];
+export const FIXTURE_STAGES = ["abstract", "judge", "review"];
 
 export function resolveFixtureStage({
   requiredKeys = ["status"],
@@ -19,9 +20,8 @@ export function resolveFixtureStage({
     ...(Array.isArray(requiredKeyGroups) ? requiredKeyGroups.flat() : []),
     ...(Array.isArray(requiredKeys) ? requiredKeys : [requiredKeys]),
   ]);
-  if (keys.has("livePlan")) return "abstract";
+  if (keys.has("livePlan") || keys.has("documents")) return "abstract";
   if (keys.has("criteria") || keys.has("overallReview")) return "review";
-  if (keys.has("state")) return "detect";
   return "judge";
 }
 
@@ -45,16 +45,20 @@ export function packetDigestFromQuery(query) {
 }
 
 /** The abstract-ai prompt embeds its payload as JSON under a `## Payload` heading. */
-export function specFromQuery(query) {
+function payloadFromQuery(query) {
   const payload = String(query ?? "").split(/^## Payload\s*$/m)[1];
   if (!payload) return null;
   const start = payload.indexOf("{");
   if (start < 0) return null;
   try {
-    return JSON.parse(payload.slice(start))?.specDefinition ?? null;
+    return JSON.parse(payload.slice(start));
   } catch {
     return null;
   }
+}
+
+export function specFromQuery(query) {
+  return payloadFromQuery(query)?.specDefinition ?? null;
 }
 
 /** The test ids the quoted source asserts on, in source order. */
@@ -116,18 +120,10 @@ function builtinFixture(stage, mode, query = "") {
     const spec = specFromQuery(query);
     return {
       livePlan: fixtureLivePlan(spec),
+      // It cannot tell which account a document is for, so it hides none.
+      documents: (payloadFromQuery(query)?.documents ?? []).map(({ id, name }) => ({ id, name, readWhen: "always" })),
       spec: spec ?? { scenarios: [] },
       changes: [],
-    };
-  }
-
-  if (stage === "detect") {
-    // Offline runs cannot see a page, so they must not scope the plan to a
-    // state they invented: UNKNOWN makes the judge carry every scenario.
-    return {
-      state: "UNKNOWN",
-      evidence: "",
-      confidence: "low",
     };
   }
 
@@ -138,21 +134,11 @@ function builtinFixture(stage, mode, query = "") {
       overallReview: "flagged",
       summary:
         "Fixture adapter output — no reviewer read this judgment. Not a real review.",
-      criteria: [
-        {
-          id: "sufficient-evidence",
-          verdict: "concern",
-          detail: "Fixture adapter: no evidence was examined.",
-          affectedChecks: [],
-        },
-        {
-          id: "not-overly-pedantic",
-          verdict: "concern",
-          detail: "Fixture adapter: no judgment was examined.",
-          affectedChecks: [],
-          pedanticExamples: [],
-        },
-      ],
+      // It looked at no answer again, and the review says so.
+      secondLook: [],
+      criteria: REVIEW_CRITERIA.map(({ id }) => ({
+        id, verdict: "concern", detail: "Fixture adapter: nothing was examined.", affectedChecks: [],
+      })),
       recommendations: [],
     };
   }
@@ -191,7 +177,7 @@ function builtinFixture(stage, mode, query = "") {
     })),
     evidence: ["No live evidence: the fixture adapter never opened a page."],
     recommendedAction:
-      "Set QA_AI_ADAPTER to a real backend (hermes, aside, exec) before trusting a verdict.",
+      "Set QA_AI_ADAPTER to a real backend (claude, codex, hermes, aside, exec) before trusting a verdict.",
   };
 }
 

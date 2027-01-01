@@ -6,6 +6,7 @@ import {
   analyzeHarViolations,
   buildCoverage,
   buildEvidenceManifest,
+  findCapturesOf,
   hasConcreteEvidence,
   isReadOnlyPlan,
   normalizeBrowseDecision,
@@ -241,6 +242,73 @@ describe("evidence-or-demote", () => {
     );
     expect(decision.status).toBe("pass");
     expect(decision.checks[0].confidence).toBe("medium");
+  });
+});
+
+describe("findCapturesOf as the quotes behind one claim", () => {
+  const ACCOUNT = "/run/account.yaml";
+  const TARGET = "/run/target.yaml";
+  const NAMES = "/run/names.yaml";
+  const PRICES = "/run/prices.yaml";
+  const TEXT: Record<string, string> = {
+    [PRICES]: '- heading "Basic" [level=2]\n- text: 29.00 a month\n- heading "Team" [level=2]',
+    [ACCOUNT]: '- heading "Your plan"\n- text: Basic\n    plan, 640 credits left',
+    [TARGET]: '- button "Start Product tour"\n- text: 이용 중인 요금제\n- text: minsu님은 Heron 요금제를 쓰고 있어요',
+    "/run/target.png": "Basic plan",
+    // How a snapshot names what is on the screen: by role, state and address.
+    [NAMES]: [
+      '- heading "Plans" [level=2]',
+      '- button "Change" [disabled]:',
+      "  - img",
+      '- link "All plans" [cursor=pointer]:',
+      "  - /url: /plans/team?from=account",
+      "- 'status \"Note: billed monthly\" [active]': due soon",
+      "- paragraph: Basic [legacy] since May",
+    ].join("\n"),
+  };
+  const io = { fileExists: (file: string) => file in TEXT, readText: (file: string) => TEXT[file] };
+  const findIn = (quotes: string[], files = [TARGET, ACCOUNT]) => findCapturesOf(quotes, files, io);
+
+  it("to be every capture that shows one of them, each once, when all of them are on a capture", () => {
+    expect(findIn(["Basic plan, 640 credits left"])).toEqual([ACCOUNT]);
+    expect(findIn(["이용 중인 요금제", "Your plan", "640 credits left"])).toEqual([TARGET, ACCOUNT]);
+  });
+
+  // Code cannot tell a plan for sale from the plan of the account. Whoever reads the captures can.
+  it("to be all captures that show a quote when more than one does", () => {
+    expect(findIn(["Basic"], [PRICES, ACCOUNT, TARGET])).toEqual([PRICES, ACCOUNT]);
+  });
+
+  // A link to the page of another plan, or the word that a button is disabled, says nothing about the account.
+  it.each(["heading", "level=2", "button", "disabled", "img", "team", "/plans/team", "pointer", "status", "active", "paragraph"])(
+    "to be nothing for a word of the snapshot that no user reads (%s)",
+    quote => expect(findIn([quote], [NAMES])).toEqual([]),
+  );
+
+  it.each(["Plans", "Change", "All plans", "Note: billed monthly", "due soon", "Basic [legacy] since May", 'button "Change" [disabled]'])(
+    "to be the capture for every text around such words, and for a named thing with its state (%s)",
+    quote => expect(findIn([quote], [NAMES])).toEqual([NAMES]),
+  );
+
+  // Agents are told to leave names out. In Korean the honorific after a name is part of the same word.
+  it("to be the capture for a quote that starts right behind a Korean name", () => {
+    expect(findIn(["님은 Heron 요금제를 쓰고 있어요"])).toEqual([TARGET]);
+  });
+
+  it.each([
+    ["one of them is on no capture", ["Basic plan", "Enterprise plan"]],
+    ["it is only part of a word", ["Start Pro"]],
+    ["it starts inside a word that is no name", ["용 중인 요금제"]],
+    ["it is nothing but the end of a name", ["님은"]],
+    ["it is too short to say anything", ["1"]],
+    ["it is empty", [""]],
+    ["there is none", []],
+  ])("to be nothing when %s", (_case, quotes) => {
+    expect(findIn(quotes)).toEqual([]);
+  });
+
+  it("to be nothing without a text capture that can be read", () => {
+    expect(findIn(["Basic plan"], ["/run/target.png", "/run/gone.yaml"])).toEqual([]);
   });
 });
 

@@ -54,7 +54,7 @@ const STAGES = [
     name: "review",
     script: "run-hermes-judge-review.mjs",
     noteOn: EXIT_VERDICT_FAIL,
-    note: "expected offline: the fixture reviewer marks every rubric criterion as `concern` (it read nothing), so the review is flagged and the stage exits 1. A real adapter can approve.",
+    note: "expected offline: the fixture reviewer read nothing, so it flags the run and the stage exits 1. A real adapter can approve.",
   },
 ];
 

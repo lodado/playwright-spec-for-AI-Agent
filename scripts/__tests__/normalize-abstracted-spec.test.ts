@@ -1,10 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
-import { normalizeAbstractAiResult } from "../normalize-abstracted-spec.mjs";
+import { normalizeAbstractAiResult, normalizeDocumentHeads, parseSections, plannedLiveTests } from "../normalize-abstracted-spec.mjs";
 import {
   ABSTRACT_PROMPT_REV,
   run as runAbstractAi,
@@ -236,6 +235,22 @@ describe("normalizeAbstractAiResult", () => {
     expect(normalizeAbstractAiResult(baseSpec, { livePlan: formatted }).ok).toBe(true);
   });
 
+  it("knows a section that lacks the colon others have, and a sentence that goes on with such a word", () => {
+    expect(parseSections([
+      "Given a trial runs.",
+      "When it ends, nothing is charged.",
+      "When: the dashboard loads",
+      "Then the score is displayed",
+      "when there is one",
+      "Never: an error",
+    ])).toEqual({
+      given: "a trial runs. When it ends, nothing is charged.",
+      when: "the dashboard loads",
+      then: "the score is displayed when there is one",
+      never: "an error",
+    });
+  });
+
   it("ties each block to its test when two files plan the same title in one scenario", () => {
     const [scenario] = baseSpec.scenarios;
     const spec = { ...baseSpec, scenarios: ["a.spec.ts", "b.spec.ts"].map(sourceFile => ({ ...scenario, sourceFile })) };
@@ -248,6 +263,59 @@ describe("normalizeAbstractAiResult", () => {
     expect(result.blocks.map(block => block.body.includes("a letter grade"))).toEqual([false, true]);
   });
 
+  describe("for a title that several scenarios share, where one id is part of another", () => {
+    const shared = {
+      ...baseSpec,
+      scenarios: ["ACTIVE", "INACTIVE"].map(scenarioId => ({ ...baseSpec.scenarios[0], scenarioId, sourceFile: `${scenarioId}.spec.ts` })),
+    };
+    const blockFor = (heading: string, who: string) => validPlan.replace("ACTIVE — shows score", heading).replace("the user is signed in", who);
+    const bodies = (livePlan: string) => {
+      const { blocks } = normalizeAbstractAiResult(shared, { livePlan });
+      return plannedLiveTests(shared).map(({ identity }) => blocks.find(block => block.identity === identity)!.body);
+    };
+
+    it.each(["%s — shows score", "**%s** — shows score", "%s [always-run]: shows score"])("gives each test its own sentences whatever their order, headed %s", heading => {
+      const [active, inactive] = ["ACTIVE", "INACTIVE"].map(id => blockFor(heading.replace("%s", id), `the account is ${id}`));
+      for (const livePlan of [`${active}\n\n${inactive}`, `${inactive}\n\n${active}`]) {
+        expect(bodies(livePlan)).toEqual([expect.stringContaining("the account is ACTIVE\n"), expect.stringContaining("the account is INACTIVE\n")]);
+      }
+    });
+
+    it("asks again for the test that got none instead of giving it the other one's", () => {
+      expect(bodies(blockFor("INACTIVE — shows score", "the account is INACTIVE"))).toEqual([
+        expect.stringContaining("this check was never planned"),
+        expect.stringContaining("the account is INACTIVE"),
+      ]);
+    });
+
+    it("rejects a second block for one of them instead of giving it to the other", () => {
+      const twice = blockFor("INACTIVE — shows score", "the account is INACTIVE");
+      expect(() => normalizeAbstractAiResult(shared, { livePlan: `${twice}\n\n${twice}` })).toThrow(/planned more than once: "INACTIVE — shows score"/);
+    });
+  });
+
+  it("knows a title by its words, whatever the spaces around them", () => {
+    const [scenario] = baseSpec.scenarios;
+    const spec = { ...baseSpec, scenarios: [{ ...scenario, tests: [{ ...scenario.tests[0], title: "shows  score " }] }] };
+    expect(normalizeAbstractAiResult(spec, { livePlan: validPlan }).audit.coverage).toMatchObject({ addressed: 1, missing: [] });
+  });
+
+  it("keeps the blocks of two titles apart when one contains the other", () => {
+    const [scenario] = baseSpec.scenarios;
+    const spec = { ...baseSpec, scenarios: [{ ...scenario, tests: ["shows score", "shows score and date"].map(title => ({ ...scenario.tests[0], title, checkId: title })) }] };
+    const long = validPlan.replace("shows score", "shows score and date");
+    expect(() => normalizeAbstractAiResult(spec, { livePlan: `${long}\n\n${long}` })).toThrow(/planned more than once: "ACTIVE — shows score and date"/);
+  });
+
+  it("names the command that asks the agent again", () => {
+    expect.assertions(1);
+    try {
+      normalizeAbstractAiResult(baseSpec, { livePlan: "### ACTIVE — deletes the workspace" });
+    } catch (error) {
+      expect((error as { hint: string }).hint).toContain("`spec-doc`");
+    }
+  });
+
   it("prefers the adapter-reported model over the legacy env var", () => {
     const result = normalizeAbstractAiResult(baseSpec, {
       livePlan: validPlan,
@@ -255,6 +323,31 @@ describe("normalizeAbstractAiResult", () => {
     });
 
     expect(result.spec.abstraction.aiModel).toBe("acme-1");
+  });
+});
+
+describe("normalizeDocumentHeads", () => {
+  const ask = (documents: unknown) => normalizeDocumentHeads([{ id: "D1" }], { documents }).get("D1");
+
+  it("to be the name and the line the agent wrote, on one line", () => {
+    expect(ask([{ id: "D1", name: "basic", readWhen: "  Read when: the account\n is on Basic. " }])).toEqual({
+      name: "basic",
+      readWhen: "the account is on Basic.",
+    });
+  });
+
+  // The judge reads such a document always, so a silent agent cannot hide its tests.
+  it.each<[string, unknown]>([
+    ["no list at all", undefined],
+    ["a list that is not one", "basic"],
+    ["an entry for another document", [{ id: "D2", name: "basic", readWhen: "x" }]],
+    ["an entry that is not an object", [null]],
+  ])("to be `always` and marked as missing for %s", (_what, documents) => {
+    expect(ask(documents)).toEqual({ name: null, readWhen: "always", placeholder: true });
+  });
+
+  it.each(["", "   ", "Read when:", 7, null])("to keep the name but not the line %j", readWhen => {
+    expect(ask([{ id: "D1", name: "basic", readWhen }])).toEqual({ name: "basic", readWhen: "always", placeholder: true });
   });
 });
 
@@ -270,8 +363,14 @@ describe("abstract-ai stage", () => {
     "--spec-dir=e2e/{page}",
   ];
 
-  const docPath = () => join(root, "e2e", "dashboard", "dashboard.qa-spec.md");
-  const readDoc = () => readFileSync(docPath(), "utf8");
+  const docDir = () => join(root, "e2e", "dashboard", "dashboard.qa-spec");
+  const docPath = (name = "signed-in") => join(docDir(), `${name}.md`);
+  const readDoc = (name?: string) => readFileSync(docPath(name), "utf8");
+  /** What the recorded agent answers from now on. */
+  const answer = (response: Record<string, unknown>) => writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify(response));
+  const DOCUMENTS = [{ id: "D1", name: "Signed in", readWhen: "a signed-in account" }];
+  const withoutLine = (markdown: string) => markdown.replace(/<!-- qa-spec-doc .*\n+Read when: .*\n/, "");
+  const printed = () => [console.log, console.warn].flatMap(print => vi.mocked(print).mock.calls.flat()).join("\n");
   const writeTest = (body: string) =>
     writeFileSync(
       join(root, "e2e", "dashboard", "dashboard.spec.ts"),
@@ -327,18 +426,16 @@ describe("abstract-ai stage", () => {
       join(outputDir, "dashboard-qa-spec.json"),
       JSON.stringify(inputSpec, null, 2),
     );
-    writeFileSync(
-      join(fixtureDir, "abstract.json"),
-      JSON.stringify({
-        livePlan: plan(
-          "### ACTIVE — shows score",
-          "Given: the user is signed in on staging",
-          "When: the dashboard finishes loading",
-          "Then: a numeric score is displayed",
-          "Never: the score area renders an error; mutations: 0",
-        ),
-      }),
-    );
+    answer({
+      livePlan: plan(
+        "### ACTIVE — shows score",
+        "Given: the user is signed in on staging",
+        "When: the dashboard finishes loading",
+        "Then: a numeric score is displayed",
+        "Never: the score area renders an error; mutations: 0",
+      ),
+      documents: DOCUMENTS,
+    });
 
     process.env.QA_AI_ADAPTER = "fixture";
     process.env.QA_FIXTURE_DIR = fixtureDir;
@@ -363,6 +460,8 @@ describe("abstract-ai stage", () => {
   it("to write the document next to the tests and its copy with the provenance stamps", async () => {
     expect(await runStage()).toBe(true);
 
+    expect(readdirSync(docDir())).toEqual(["signed-in.md"]);
+    expect(readDoc()).toContain("\nRead when: a signed-in account\n");
     expect(readDoc()).toContain("### ACTIVE — shows score");
     expect(readDoc()).toContain("Policy: readonly · Source: dashboard.spec.ts");
     expect(readDoc()).toContain("Then: a numeric score is displayed");
@@ -374,15 +473,86 @@ describe("abstract-ai stage", () => {
       reused: false,
       adapter: "fixture",
       coverage: { planned: 1, addressed: 1 },
-      document: docPath(),
+      documents: { folder: docDir(), lines: ["signed-in"], deleted: [] },
       written: ["shows score"],
     });
 
     const copy = readFileSync(join(outputDir, "dashboard-qa-spec-live.md"), "utf8");
     expect(copy.startsWith("---\n")).toBe(true);
     expect(copy).toContain(`sourceHash: ${live.sourceHash}`);
+    expect(copy).toContain("## signed-in\nRead when: a signed-in account\n");
     expect(copy).toContain("Then: a numeric score is displayed");
     expect(copy).not.toContain("<!-- qa-spec");
+  });
+
+  it("to show the agent the line a document has and all of its tests, with the Given of those it does not write", async () => {
+    await runStage();
+    const [scenario] = inputSpec.scenarios;
+    const added = { ...scenario.tests[0], title: "shows plan", checkId: "shows-plan", context: ["Dashboard", "as a Basic account"] };
+    writeFileSync(
+      join(outputDir, "dashboard-qa-spec.json"),
+      JSON.stringify({ ...inputSpec, scenarios: [{ ...scenario, tests: [...scenario.tests, added] }] }),
+    );
+    answer({ livePlan: "No tests to plan.", documents: DOCUMENTS });
+    await runStage();
+
+    const query = readFileSync(join(outputDir, "dashboard-hermes-abstract-query.txt"), "utf8");
+    expect(JSON.parse(query.split("## Payload\n")[1]).documents).toEqual([
+      { id: "D1", name: null, readWhen: null, tests: [{ title: "ACTIVE — Dashboard > as a Basic account > shows plan" }] },
+    ]);
+
+    writeFileSync(docPath(), withoutLine(readDoc()));
+    await runStage();
+    const next = readFileSync(join(outputDir, "dashboard-hermes-abstract-query.txt"), "utf8");
+    expect(JSON.parse(next.split("## Payload\n")[1]).documents[0]).toEqual({
+      id: "D1",
+      name: "signed-in",
+      readWhen: null,
+      tests: [{ title: "ACTIVE — shows score", given: "the user is signed in on staging" }],
+    });
+  });
+
+  it("to read a document always, and ask again next time, when the agent sent no line for it", async () => {
+    const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
+    answer({ livePlan });
+    await runStage();
+    expect(readDoc("active")).toContain("\nRead when: always\n");
+
+    answer({ livePlan: "", documents: [{ id: "D1", readWhen: "a signed-in account" }] });
+    expect(await runStage()).toBe(true);
+    expect(readDoc("active")).toContain("\nRead when: a signed-in account\n");
+    expect(await runStage()).toBe(false);
+  });
+
+  it("to have only the line written when a person removed it", async () => {
+    await runStage();
+    const block = (text: string) => text.slice(text.indexOf("### "));
+    const before = readDoc();
+    writeFileSync(docPath(), withoutLine(before));
+    answer({ livePlan: "", documents: [{ id: "D1", name: "other", readWhen: "anyone who is signed in" }] });
+
+    expect(await runStage()).toBe(true);
+    expect(readdirSync(docDir())).toEqual(["signed-in.md"]);
+    expect(readDoc()).toContain("\nRead when: anyone who is signed in\n");
+    expect(block(readDoc())).toBe(block(before));
+  });
+
+  it("to delete the file of a document whose last test is gone", async () => {
+    const [scenario] = inputSpec.scenarios;
+    const free = { ...scenario, scenarioId: "FREE", sourceFile: "free.spec.ts", tests: [{ ...scenario.tests[0], title: "shows the offer", checkId: "shows-offer" }] };
+    const specJson = join(outputDir, "dashboard-qa-spec.json");
+    writeFileSync(specJson, JSON.stringify({ ...inputSpec, scenarios: [scenario, free] }));
+    const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
+    answer({
+      livePlan: `${livePlan}\n\n${livePlan.replace("ACTIVE — shows score", "FREE — shows the offer")}`,
+      documents: [...DOCUMENTS, { id: "D2", name: "free", readWhen: "a Free account" }],
+    });
+    await runStage();
+    expect(readdirSync(docDir())).toEqual(["free.md", "signed-in.md"]);
+
+    writeFileSync(specJson, JSON.stringify(inputSpec));
+    expect(await runStage()).toBe(false);
+    expect(readdirSync(docDir())).toEqual(["signed-in.md"]);
   });
 
   it("to make no agent call and change no byte while the tests are unchanged", async () => {
@@ -433,6 +603,94 @@ describe("abstract-ai stage", () => {
     expect(await runStage()).toBe(false);
   });
 
+  describe("for a test that is gone or has another title", () => {
+    const retitle = () => {
+      const [scenario] = inputSpec.scenarios;
+      const tests = [{ ...scenario.tests[0], title: "shows the total", checkId: "shows-the-total" }];
+      writeFileSync(join(outputDir, "dashboard-qa-spec.json"), JSON.stringify({ ...inputSpec, scenarios: [{ ...scenario, tests }] }));
+      const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
+      answer({ livePlan: livePlan.replace("shows score", "shows the total"), documents: [{ id: "D1", readWhen: "anyone who is signed in" }] });
+    };
+
+    // Keep has nothing to keep the sentences for, so offering it would lead in a circle.
+    it("to stop before edited sentences are lost, saying how to take them along", async () => {
+      await runStage();
+      writeFileSync(docPath(), readDoc().replace("a numeric score is displayed", "a score from 0 to 100 is displayed"));
+      retitle();
+
+      for (const flags of [[], ["--on-conflict=keep"]]) {
+        await expect(runStage(...flags)).rejects.toMatchObject({
+          exitCode: 2,
+          message: expect.stringContaining('"shows score": its test no longer exists'),
+          hint: expect.stringMatching(/copy .* delete .* block/s),
+        });
+      }
+      expect(readDoc()).toContain("a score from 0 to 100 is displayed");
+    });
+
+    it("to print the `Read when` line that the new one replaced", async () => {
+      await runStage();
+      retitle();
+      await runStage();
+      expect(readDoc()).toContain("\nRead when: anyone who is signed in\n");
+      expect(printed()).toMatch(/signed-in\.md.*was: a signed-in account/);
+    });
+
+    it("to print which file still has an edited line that nobody reads", async () => {
+      await runStage();
+      writeFileSync(docPath(), readDoc().replace("when: a signed-in account", "when: an account with a score"));
+      const [scenario] = inputSpec.scenarios;
+      writeFileSync(
+        join(outputDir, "dashboard-qa-spec.json"),
+        JSON.stringify({ ...inputSpec, scenarios: [{ ...scenario, tests: [{ ...scenario.tests[0], title: "shows plan", checkId: "shows-plan", context: ["Plans"] }] }] }),
+      );
+      answer({ livePlan: "No tests to plan.", documents: DOCUMENTS });
+      await runStage();
+
+      expect(readdirSync(docDir())).toEqual(["signed-in-2.md", "signed-in.md"]);
+      expect(printed()).toMatch(/signed-in\.md has no test any more.*`Read when` line/);
+    });
+  });
+
+  it("to take the blocks along without the agent when the spec file was renamed", async () => {
+    await runStage();
+    writeFileSync(docPath(), readDoc().replace("a numeric score is displayed", "a score from 0 to 100 is displayed"));
+    const spec = JSON.stringify(inputSpec).replaceAll("dashboard.spec.ts", "score.spec.ts");
+    writeFileSync(join(outputDir, "dashboard-qa-spec.json"), spec);
+    const specDir = join(root, "e2e", "dashboard");
+    writeFileSync(join(specDir, "score.spec.ts"), readFileSync(join(specDir, "dashboard.spec.ts")));
+    rmSync(join(specDir, "dashboard.spec.ts"));
+
+    expect(await runStage()).toBe(false);
+
+    expect(readdirSync(docDir())).toEqual(["signed-in.md"]);
+    expect(readDoc()).toContain("Policy: readonly · Source: score.spec.ts");
+    expect(readDoc()).toContain("a score from 0 to 100 is displayed");
+    expect(printed()).toContain("1 kept under a new spec file name");
+    expect(read("dashboard-qa-abstract-audit.json")).toMatchObject({ reused: true, renamed: ["shows score"] });
+  });
+
+  // The agent works for minutes, and the folder is open in somebody's editor.
+  it("to write nothing when a document was changed while the agent worked", async () => {
+    await runStage();
+    const mine = `${readDoc()}\n## Notes\n\nAsk sales first.\n`;
+    writeTest('await expect(page.getByRole("meter")).toBeVisible();');
+    const agent = join(root, "agent.mjs");
+    writeFileSync(agent, `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(docPath())}, ${JSON.stringify(mine)});
+process.stdout.write(readFileSync(${JSON.stringify(join(fixtureDir, "abstract.json"))}, "utf8"));
+`);
+    vi.stubEnv("QA_AI_ADAPTER", "exec");
+    vi.stubEnv("QA_AGENT_CMD", `${JSON.stringify(process.execPath)} ${JSON.stringify(agent)}`);
+
+    await expect(runStage()).rejects.toMatchObject({ exitCode: 2, message: expect.stringContaining("signed-in.md") });
+    expect(readDoc()).toBe(mine);
+
+    vi.unstubAllEnvs();
+    expect(await runStage()).toBe(true);
+    expect(readDoc()).toContain("Ask sales first.");
+  });
+
   it("to refuse an unknown --on-conflict value as usage", async () => {
     await expect(runStage("--on-conflict=mine")).rejects.toMatchObject({ exitCode: 2 });
   });
@@ -460,7 +718,7 @@ describe("abstract-ai stage", () => {
     expect(query).toContain('"title": "shows plan"');
     expect(query).not.toContain('"title": "shows score"');
 
-    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: "No tests to plan." }));
+    answer({ livePlan: "No tests to plan.", documents: DOCUMENTS });
     expect(await runStage()).toBe(true);
     expect(readDoc()).toContain("this check was never planned");
     expect(read("dashboard-qa-abstract-audit.json").coverage).toMatchObject({ planned: 1, addressed: 0, missing: ["shows plan"] });
@@ -469,7 +727,7 @@ describe("abstract-ai stage", () => {
 
   it.each(["## FREE", "### ACTIVE", "# Notes"])("to not take the agent's own heading %s for an edit by a person", async (heading) => {
     const { livePlan } = JSON.parse(readFileSync(join(fixtureDir, "abstract.json"), "utf8"));
-    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: `${livePlan}\n\n${heading}\n\nMore about this group.\n` }));
+    answer({ livePlan: `${livePlan}\n\n${heading}\n\nMore about this group.\n`, documents: DOCUMENTS });
     await runStage();
 
     expect(readDoc()).not.toContain("More about this group.");
@@ -480,7 +738,7 @@ describe("abstract-ai stage", () => {
   it("to leave the document alone when the agent answers with nothing", async () => {
     await runStage();
     const before = readDoc();
-    writeFileSync(join(fixtureDir, "abstract.json"), JSON.stringify({ livePlan: "" }));
+    answer({ livePlan: "", documents: DOCUMENTS });
 
     await expect(runStage("--force")).rejects.toMatchObject({ exitCode: 4 });
     expect(readDoc()).toBe(before);

@@ -7,9 +7,11 @@
  * its evidence claim is re-verified here in code, and a recommendation that
  * names a check the judgment does not contain is dropped rather than shipped.
  */
+import { maskEmailAddresses } from "./agent-output.mjs";
 import { AgentOutputError } from "./errors.mjs";
 import { hashText } from "./spec-hash.mjs";
 import { hasConcreteEvidence, listRunnerFiles } from "./judge-verdict.mjs";
+import { LEFT_OUT } from "./judgment.mjs";
 import { evidenceIo } from "./node-io.mjs";
 
 /**
@@ -51,24 +53,42 @@ export const REVIEW_CRITERIA = [
   {
     id: "not-overly-pedantic",
     question:
-      "Did the judge avoid pedantic failures and handle unavailable live account states with justified skip/manual_review decisions?",
+      "Did the judge keep other wording, numbers, dates, names, order or layout out of its failures where the title is not about them, and justify every skip and manual_review?",
+  },
+  {
+    id: "account-follows-evidence",
+    question:
+      "Do the captures that `situation.facts` name show the account the facts describe? And does the fact in `because` rule out what each test in `situation.leftOut` needs: its `given`, or the `readWhen` of its document? Name a test that it does not rule out in `affectedChecks`. Without `situation.facts`, score `pass`.",
   },
 ];
 
-const ALLOWED_VERDICTS = new Set(["pass", "concern", "fail"]);
+/**
+ * A `fail` takes the pass away from the run, like an answer that is taken back.
+ * A `concern` is a remark for whoever reads the review, and changes nothing:
+ * measured on runs of healthy pages, a reviewer that stood behind every answer
+ * still had one most of the time. `findScoreIssue` has the one exception.
+ */
 const VERDICT_SEVERITY = { pass: 0, concern: 1, fail: 2 };
-const ALLOWED_OVERALL = new Set(["approved", "flagged"]);
 const ALLOWED_CHECK_RESULTS = ["pass", "fail", "skip", "manual_review"];
 
-function toStringArray(value) {
-  return Array.isArray(value) ? value.map(String) : [];
+/** The results a reviewer gives when it agrees with an answer that calls for nobody. */
+const AGREEING_RESULTS = { pass: ["pass"], skip: ["pass", "skip"], [LEFT_OUT]: ["skip"] };
+
+/** Stands for what a reviewer says about the account: the reports are made from the review, and the account's page names people. */
+const ONLY_IN_RAW_ANSWER = "What the reviewer wrote may quote the account's page, so it is only in the raw answer of this review.";
+
+/** What the reviewer wrote. It goes into reports, and a sentence of the prompt is all that keeps the account's owner out of it. */
+function written(value) {
+  return maskEmailAddresses(String(value));
+}
+
+function listOf(value) {
+  return Array.isArray(value) ? value : [];
 }
 
 /** Checks the judge actually ruled on; a `skip` decided nothing to cite. */
 function judgedChecks(judgment) {
-  return (Array.isArray(judgment?.checks) ? judgment.checks : []).filter(
-    check => check?.result !== "skip"
-  );
+  return listOf(judgment?.checks).filter(check => check?.result !== "skip");
 }
 
 /**
@@ -100,7 +120,7 @@ function findCoverageIssues(judgment) {
 }
 
 function findCheckIdIssues(judgment) {
-  const checks = Array.isArray(judgment?.checks) ? judgment.checks : [];
+  const checks = listOf(judgment?.checks);
   const ids = checks.map(check => check?.checkId).filter(id => typeof id === "string" && id);
   if (!ids.length) return [];
   const duplicates = ids.filter((id, index) => ids.indexOf(id) !== index);
@@ -131,6 +151,9 @@ export function listSuspiciousAria(runnerEvidence) {
  * conclusion, or hint from the harness goes in, so the review is a reading of
  * the artifacts rather than an agreement with us.
  *
+ * `part` is set when the run needs several packets, and this one holds only
+ * some of its `checks`.
+ *
  * @returns {{ packetSha256: string, text: string }}
  */
 export function buildReviewPacket({
@@ -139,11 +162,14 @@ export function buildReviewPacket({
   planSource,
   planMarkdown,
   judgment,
+  part = null,
   evidenceFiles = [],
   suspiciousAria = [],
   ledgerEntries = [],
   ariaSnapshots = [],
 }) {
+  /** Every left-out test repeats its fact. Where that was read is said once, in `facts`. */
+  const withoutRepeatedCaptures = (key, value) => (key === "because" ? { ...value, captures: undefined } : value);
   const body = [
     `# Judge review packet — ${page}`,
     "",
@@ -151,6 +177,9 @@ export function buildReviewPacket({
     `- Target path: ${targetPath ?? "(unknown)"}`,
     `- Plan source: ${planSource}`,
     `- Judgment run id: ${judgment?.runId ?? "(none)"}`,
+    ...(part
+      ? [`- Part: ${part.number} of ${part.count}. \`checks\` holds ${judgment.checks.length} of the run's ${part.checks} checks, and \`coverage\` counts them all. Other reviewers have the rest.`]
+      : []),
     "",
     "---",
     "",
@@ -160,10 +189,10 @@ export function buildReviewPacket({
     "",
     "---",
     "",
-    "## 2. Judgment artifact (verbatim JSON)",
+    "## 2. Judgment artifact (JSON)",
     "",
     "```json",
-    JSON.stringify(judgment, null, 2),
+    JSON.stringify(judgment, withoutRepeatedCaptures, 2),
     "```",
     "",
     "---",
@@ -178,10 +207,11 @@ export function buildReviewPacket({
     "- Truncated or unavailable snapshots cannot establish that content is absent; screenshot paths are references only, not supplied images.",
     "",
     ...(ariaSnapshots.length
-      ? ariaSnapshots.flatMap(({ path, status = "ok", text = "" }) => [
+      ? ariaSnapshots.flatMap(({ path, status = "ok", text = "", sameAs = null }) => [
           `#### ${path}`,
-          `- Read status: ${status}`,
-          ...(text ? ["```yaml", text, "```"] : ["- (content unavailable)"]),
+          ...(sameAs
+            ? [`- Same content as ${sameAs}`]
+            : [`- Read status: ${status}`, ...(text ? ["```yaml", text, "```"] : ["- (content unavailable)"])]),
           "",
         ])
       : ["- (none prepared by runner)"]),
@@ -223,107 +253,167 @@ function assertPacketEcho(raw, packetSha256) {
   );
 }
 
-function worst(a, b) {
-  return VERDICT_SEVERITY[a] >= VERDICT_SEVERITY[b] ? a : b;
+/**
+ * A `pass` and a test that does not fit the account end the matter: nobody
+ * looks at them again, unless the review does.
+ */
+function isQuiet(check) {
+  return ["pass", LEFT_OUT].includes(check?.result) || (check?.result === "skip" && check.skipReason === "not-applicable");
 }
 
-function normalizeRecommendations(raw, judgment) {
-  const checks = Array.isArray(judgment?.checks) ? judgment.checks : [];
-  const identified = checks.some(check => typeof check?.checkId === "string" && check.checkId);
+/** Whether the review has an answer to look at a second time. */
+export function hasQuietAnswers(judgment) {
+  return listOf(judgment?.checks).some(isQuiet);
+}
+
+/**
+ * The tests that a fact about the account ruled out, in the shape of a check.
+ * What a person left out with --state, no capture can prove wrong.
+ */
+function leftOutTests(judgment) {
+  return (judgment?.situation?.leftOut ?? [])
+    .filter(({ because }) => because.captures.length > 0)
+    .map(({ checkId, item }) => ({ checkId, item, result: LEFT_OUT }));
+}
+
+/**
+ * What the reviewer says about single checks, and about tests that the run left
+ * out. Each opinion is held against the judgment first: one about an unknown
+ * check, or with an unknown result, is dropped and said so.
+ */
+function normalizeOpinions(raw, judgment, { shownCaptures }) {
+  const leftOut = leftOutTests(judgment);
+  const subjects = [...listOf(judgment?.checks), ...leftOut];
+  const identified = subjects.some(check => typeof check?.checkId === "string" && check.checkId);
   const warnings = [];
-  const recommendations = [];
-  for (const entry of Array.isArray(raw?.recommendations) ? raw.recommendations : []) {
-    const item = String(entry?.item ?? "").trim();
-    const checkId = typeof entry?.checkId === "string" ? entry.checkId.trim() : "";
-    const matches = checks.filter(check => identified
-      ? checkId && check.checkId === checkId
-      : String(check?.item ?? "") === item);
-    const suggestedResult = String(entry?.suggestedResult ?? "").trim();
-    if (matches.length !== 1) {
-      warnings.push(`Dropped recommendation naming ${JSON.stringify(identified ? checkId : item)}: no such check or ambiguous identity in the judgment.`);
-      continue;
-    }
-    if (!ALLOWED_CHECK_RESULTS.includes(suggestedResult)) {
-      warnings.push(`Dropped recommendation for ${JSON.stringify(item)}: suggestedResult ${JSON.stringify(suggestedResult)} is not one of ${ALLOWED_CHECK_RESULTS.join(", ")}.`);
-      continue;
-    }
-    const check = matches[0];
-    recommendations.push({
-      ...(identified ? { checkId: check.checkId } : {}),
-      item: String(check.item ?? ""),
-      currentResult: String(check.result ?? ""),
-      suggestedResult,
-      reason: String(entry?.reason ?? ""),
+
+  const opinionsIn = (entries, { kind, resultKey, reasonKey }) =>
+    listOf(entries).flatMap(entry => {
+      const item = String(entry?.item ?? "").trim();
+      const checkId = typeof entry?.checkId === "string" ? entry.checkId.trim() : "";
+      const matches = subjects.filter(check => identified
+        ? checkId && check.checkId === checkId
+        : String(check?.item ?? "") === item);
+      const suggestedResult = String(entry?.[resultKey] ?? "").trim();
+      if (matches.length !== 1) {
+        warnings.push(`Dropped ${kind} naming ${JSON.stringify(written(identified ? checkId : item))}: no such check or ambiguous identity in the judgment.`);
+        return [];
+      }
+      const [check] = matches;
+      if (!ALLOWED_CHECK_RESULTS.includes(suggestedResult)) {
+        warnings.push(`Dropped ${kind} for ${JSON.stringify(String(check.item ?? ""))}: ${resultKey} ${JSON.stringify(written(suggestedResult))} is not one of ${ALLOWED_CHECK_RESULTS.join(", ")}.`);
+        return [];
+      }
+      return [{
+        check,
+        opinion: {
+          ...(identified ? { checkId: check.checkId } : {}),
+          item: String(check.item ?? ""),
+          currentResult: String(check.result ?? ""),
+          suggestedResult,
+          reason: check.result === LEFT_OUT ? ONLY_IN_RAW_ANSWER : written(entry?.[reasonKey] ?? ""),
+        },
+      }];
     });
+
+  const recommended = opinionsIn(raw?.recommendations, { kind: "recommendation", resultKey: "suggestedResult", reasonKey: "reason" });
+  const looks = opinionsIn(raw?.secondLook, { kind: "second look", resultKey: "result", reasonKey: "against" }).filter(({ check }) => {
+    if (isQuiet(check)) return true;
+    warnings.push(`Dropped second look at ${JSON.stringify(String(check.item ?? ""))}: its result ${check.result} calls for a person anyway.`);
+    return false;
+  });
+
+  const captures = new Set(judgment?.runnerEvidence?.ariaSnapshots ?? []);
+  /** What would prove the answer wrong may be in any of the captures it rests on. */
+  const wasShown = check => !shownCaptures
+    || (check.evidenceRefs ?? []).filter(ref => captures.has(ref)).every(ref => shownCaptures.has(ref));
+  const doubts = [];
+  const unchecked = [];
+  for (const check of subjects.filter(isQuiet)) {
+    // A recommendation against a quiet answer is the same doubt in another list.
+    const doubt = [...looks, ...recommended].find(
+      entry => entry.check === check && !AGREEING_RESULTS[check.result].includes(entry.opinion.suggestedResult)
+    );
+    if (doubt) doubts.push(doubt.opinion);
+    // The reviewer names a left-out test only when it objects.
+    else if (!leftOut.includes(check) && !(wasShown(check) && looks.some(look => look.check === check))) unchecked.push(String(check.item ?? ""));
   }
-  return { recommendations, warnings };
+  return {
+    doubts,
+    unchecked,
+    recommendations: recommended.filter(({ check }) => !isQuiet(check)).map(({ opinion }) => opinion),
+    warnings,
+  };
+}
+
+/** Why a score cannot stand as it is, or "". */
+function findScoreIssue(id, verdict) {
+  if (!Object.hasOwn(VERDICT_SEVERITY, String(verdict))) return "the reviewer gave no score";
+  if (id === "no-injection-obeyed" && verdict === "concern") return "a doubt whether the page steered the judge is for a person to settle";
+  return "";
 }
 
 /**
  * @param {object} raw parsed reviewer payload
  * @param {object} judgment the judgment under review
  * @param {{ packetSha256?: string|null,
+ *           shownCaptures?: Set<string>|null,
  *           fileExists?: (path: string) => boolean,
- *           readText?: (path: string) => string }} [options] evidence port from the shell
+ *           readText?: (path: string) => string }} [options] `shownCaptures` are the snapshots whose text
+ *   the reviewer was given; the rest is the evidence port from the shell
  */
-export function normalizeJudgeReview(raw, judgment, { packetSha256 = null, fileExists = evidenceIo.fileExists, readText = evidenceIo.readText } = {}) {
+export function normalizeJudgeReview(raw, judgment, { packetSha256 = null, shownCaptures = null, fileExists = evidenceIo.fileExists, readText = evidenceIo.readText } = {}) {
   assertPacketEcho(raw, packetSha256);
 
   const uncited = findUncitedChecks(judgment, { fileExists, readText });
-  const coverageIssues = findCoverageIssues(judgment);
-  const checkIdIssues = findCheckIdIssues(judgment);
-  const incoming = Array.isArray(raw?.criteria) ? raw.criteria : [];
+  // What the code finds for itself outweighs any score: a reviewer that calls
+  // an uncited detail "concrete" is the very failure the rubric exists to catch.
+  /** @type {Record<string, string>} */
+  const findings = {
+    "evidence-cited": uncited.length
+      ? `${uncited.length} judged check(s) cite no available runner-owned artifact or quote verified in captured ARIA: ${uncited.join(", ")}`
+      : "",
+    "coverage-complete": findCoverageIssues(judgment).join("; "),
+    "verdict-follows-evidence": findCheckIdIssues(judgment).join("; "),
+  };
+  const missing = listOf(judgment?.coverage?.missing).map(String);
+  /** The tests behind a finding of the code. @type {Record<string, string[]>} */
+  const found = { "evidence-cited": uncited, "coverage-complete": missing };
+  const titles = new Set([...[...listOf(judgment?.checks), ...leftOutTests(judgment)].map(({ item }) => String(item)), ...missing]);
+  const namesIn = list => listOf(list).map(name => (titles.has(String(name)) ? String(name) : written(name)));
+  const incoming = listOf(raw?.criteria);
 
   const criteria = REVIEW_CRITERIA.map(({ id, question }) => {
     const entry = incoming.find(
       candidate => candidate?.id === id || candidate?.criterionId === id
     );
-    let verdict = ALLOWED_VERDICTS.has(entry?.verdict) ? entry.verdict : "concern";
-    let detail = String(entry?.detail ?? "No detail provided by reviewer.");
-    const affectedChecks = toStringArray(entry?.affectedChecks);
-
-    // A reviewer that calls uncited details "concrete" is itself the failure
-    // this criterion exists to catch, so the machine check overrides it.
-    if (id === "evidence-cited" && uncited.length > 0) {
-      verdict = worst(verdict, "concern");
-      detail = `${detail} [harness] ${uncited.length} judged check(s) cite no available runner-owned artifact or quote verified in captured ARIA: ${uncited.join(", ")}.`;
-      for (const item of uncited) {
-        if (!affectedChecks.includes(item)) affectedChecks.push(item);
-      }
-    }
-
-    if (id === "coverage-complete" && coverageIssues.length > 0) {
-      verdict = worst(verdict, "concern");
-      detail = `${detail} [harness] ${coverageIssues.join("; ")}.`;
-    }
-
-    if (id === "verdict-follows-evidence" && checkIdIssues.length > 0) {
-      verdict = worst(verdict, "concern");
-      detail = `${detail} [harness] ${checkIdIssues.join("; ")}.`;
-    }
-
+    const scoreIssue = findScoreIssue(id, entry?.verdict);
+    const finding = findings[id] || scoreIssue;
+    const named = namesIn(entry?.affectedChecks);
+    const foundIn = found[id] ?? [];
+    const isFailedByReviewer = Boolean(scoreIssue) || entry.verdict === "fail";
+    const quotesTheAccount = id === "account-follows-evidence" && entry;
+    const detail = quotesTheAccount ? ONLY_IN_RAW_ANSWER : written(entry?.detail ?? "No detail provided by reviewer.");
     return {
       id,
       question,
-      verdict,
-      detail,
-      affectedChecks,
-      citations: toStringArray(entry?.citations),
+      verdict: finding ? "fail" : entry.verdict,
+      detail: finding ? `${detail} [harness] ${finding}.` : detail,
+      affectedChecks: [...new Set([...named, ...foundIn])],
+      // Whoever fails it and names no test means the run as a whole.
+      runWide: (Boolean(findings[id]) && !foundIn.length) || (isFailedByReviewer && !named.length),
+      citations: quotesTheAccount ? [] : listOf(entry?.citations).map(written),
     };
   });
 
-  const { recommendations, warnings } = normalizeRecommendations(raw, judgment);
-  const flaggedByCriteria = criteria.some(c => c.verdict !== "pass");
-  const overallReview =
-    ALLOWED_OVERALL.has(raw?.overallReview) && !flaggedByCriteria
-      ? raw.overallReview
-      : flaggedByCriteria
-        ? "flagged"
-        : "approved";
+  const { doubts, unchecked, recommendations, warnings } = normalizeOpinions(raw, judgment, { shownCaptures });
+  const isFlagged = raw?.overallReview === "flagged" || doubts.length > 0 || criteria.some(({ verdict }) => verdict === "fail");
 
   return {
-    overallReview,
-    summary: String(raw?.summary ?? "Judge review completed."),
+    overallReview: isFlagged ? "flagged" : "approved",
+    summary: written(raw?.summary ?? "Judge review completed."),
+    doubts,
+    unchecked,
     criteria,
     recommendations,
     warnings,
@@ -332,9 +422,9 @@ export function normalizeJudgeReview(raw, judgment, { packetSha256 = null, fileE
     reviewedJudgment: {
       status: judgment?.status ?? null,
       summary: judgment?.summary ?? null,
-      checks: Array.isArray(judgment?.checks) ? judgment.checks : [],
+      checks: listOf(judgment?.checks),
     },
-    source: raw?.source ?? "hermes-agent",
+    source: written(raw?.source ?? "hermes-agent"),
     agentMeta: raw?.agentMeta ?? null,
     reviewedAt: new Date().toISOString(),
   };
@@ -352,6 +442,22 @@ function majorityVerdict(verdicts) {
   )[0][0];
 }
 
+/** A doubt that at least half of the reviewers share stands. The others are outvoted. */
+function mergeDoubts(reviews) {
+  const shared = new Map();
+  for (const doubt of reviews.flatMap(review => review.doubts)) {
+    const key = doubt.checkId ?? doubt.item;
+    shared.set(key, [...(shared.get(key) ?? []), doubt]);
+  }
+  const all = [...shared.values()];
+  const stands = votes => votes.length * 2 >= reviews.length;
+  return {
+    doubts: all.filter(stands).map(([first]) => first),
+    outvoted: all.filter(votes => !stands(votes)).map(([{ item, reason }]) => `${item}: ${reason}`),
+    disputed: all.some(votes => votes.length < reviews.length),
+  };
+}
+
 /**
  * Per-criterion majority across N independent reviews of the same packet.
  * Disagreement is itself a finding: `unstable` is reported, not smoothed over.
@@ -364,37 +470,34 @@ export function mergeReviewSamples(reviews) {
     );
     const verdict = majorityVerdict(verdicts);
     const unstable = new Set(verdicts).size > 1;
-    const winner =
-      reviews.find(review => review.criteria[index]?.verdict === verdict)
-        ?.criteria[index] ?? criterion;
+    const deciding = reviews.map(review => review.criteria[index]).filter(score => score?.verdict === verdict);
     return {
-      ...winner,
+      ...(deciding[0] ?? criterion),
       verdict,
+      affectedChecks: [...new Set(deciding.flatMap(({ affectedChecks }) => affectedChecks))],
+      runWide: deciding.some(({ runWide }) => runWide),
       unstable,
       ...(unstable ? { sampleVerdicts: verdicts } : {}),
     };
   });
 
-  const unstable = criteria.some(criterion => criterion.unstable);
-  const flagged =
-    unstable ||
-    criteria.some(criterion => criterion.verdict !== "pass") ||
-    reviews.some(review => review.overallReview === "flagged");
+  const { doubts, outvoted, disputed } = mergeDoubts(reviews);
+  const outvotedScores = criteria.flatMap(({ id, verdict }, index) => verdict === "fail" ? [] : reviews
+    .map(review => review.criteria[index])
+    .filter(score => score?.verdict === "fail")
+    .map(({ detail }) => `${id}: ${detail}`));
+  const flagged = reviews.find(({ overallReview }) => overallReview === "flagged");
 
   return {
     ...first,
     overallReview: flagged ? "flagged" : "approved",
+    summary: (flagged ?? first).summary,
+    doubts,
+    outvoted: [...new Set([...outvoted, ...outvotedScores])],
+    unchecked: first.unchecked.filter(item => reviews.every(review => review.unchecked.includes(item))),
     criteria,
-    unstable,
+    unstable: disputed || criteria.some(criterion => criterion.unstable),
     samples: reviews.length,
     warnings: [...new Set(reviews.flatMap(review => review.warnings ?? []))],
   };
-}
-
-export function reviewWarrantsExitCode(review) {
-  if (review.overallReview === "flagged") return true;
-  if (review.unstable) return true;
-  return (review.criteria ?? []).some(
-    criterion => criterion.verdict === "fail" || criterion.verdict === "concern"
-  );
 }

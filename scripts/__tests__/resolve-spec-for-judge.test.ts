@@ -5,10 +5,10 @@ import { buildBrowseChecklist, SPEC_READER_VERSION } from "../spec-annotation-re
 import { ensureProjectConfig } from "../page-qa-paths.mjs";
 import { hashSpecDefinition } from "../spec-hash.mjs";
 import { hashSpecSources, loadSpecSourceFiles } from "../qa-spec-artifacts.mjs";
-import { readSpecDocument, resolveSpecForJudge } from "../resolve-spec-for-judge.mjs";
+import { readSpecDocuments, resolveSpecForJudge } from "../resolve-spec-for-judge.mjs";
 import { resetProjectConfigForTests } from "../hermes-qa-project-config.mjs";
 import { makeProject, removeDir } from "./refactor-trace-fixtures.mjs";
-import { writeCurrentSpecDoc } from "./spec-doc-fixture.mjs";
+import { writeCurrentSpecDocs } from "./spec-doc-fixture.mjs";
 
 const DEFINITION = {
   scenarios: [
@@ -48,8 +48,8 @@ function writeSpec(stamps: Record<string, unknown> = {}) {
   return artifact;
 }
 
-function writeDocument() {
-  return writeCurrentSpecDoc(join(specDir, "demo.qa-spec.md"), {
+function writeDocuments() {
+  return writeCurrentSpecDocs(join(specDir, "demo.qa-spec"), {
     page: "demo",
     definition: DEFINITION,
     sources: loadSpecSourceFiles(specDir),
@@ -100,21 +100,31 @@ describe("resolveSpecForJudge as the `spec` artifact of a page", () => {
   });
 });
 
-describe("readSpecDocument as a document that matches the tests", () => {
-  it("to be its name, its hash and each check's own block", () => {
-    const hash = writeDocument();
+describe("readSpecDocuments as documents that match the tests", () => {
+  it("to be the folder's name, the documents' hash and each check's own block", () => {
+    const hash = writeDocuments();
     const [score, badge] = buildBrowseChecklist(DEFINITION);
 
-    const document = readSpecDocument("demo", DEFINITION);
+    const documents = readSpecDocuments("demo", DEFINITION);
 
-    expect(document.source).toBe("demo.qa-spec.md");
-    expect(document.hash).toBe(hash);
-    expect(document.planFor([badge.checkId]).match(/^### .*$/gm)).toEqual(["### ACTIVE — shows the plan badge"]);
-    expect(document.planFor([score.checkId, badge.checkId]).match(/^### /gm)).toHaveLength(2);
+    expect(documents.source).toBe("demo.qa-spec");
+    expect(documents.hash).toBe(hash);
+    expect(documents.planFor([badge.checkId]).match(/^### .*$/gm)).toEqual(["### ACTIVE — shows the plan badge"]);
+    expect(documents.planFor([score.checkId, badge.checkId]).match(/^### /gm)).toHaveLength(2);
+  });
+
+  it("to be every document with the tests in it, for the survey to choose from", () => {
+    writeDocuments();
+
+    const [document, ...others] = readSpecDocuments("demo", DEFINITION).documents;
+
+    expect(others).toEqual([]);
+    expect(document.readWhen).toBe("always");
+    expect(document.tests.map(test => test.checkId)).toEqual(buildBrowseChecklist(DEFINITION).map(check => check.checkId));
   });
 });
 
-describe("readSpecDocument as a document the judge must not use", () => {
+describe("readSpecDocuments as documents the judge must not use", () => {
   const refusal = (action: () => unknown) => {
     try {
       action();
@@ -124,19 +134,19 @@ describe("readSpecDocument as a document the judge must not use", () => {
     throw new Error("expected a refusal");
   };
 
-  it("to be exit 2 naming spec-doc when the page has no document", () => {
-    const error = refusal(() => readSpecDocument("demo", DEFINITION));
+  it("to be exit 2 naming spec-doc when the page has none", () => {
+    const error = refusal(() => readSpecDocuments("demo", DEFINITION));
 
     expect(error.exitCode).toBe(2);
-    expect(error.message).toContain("has no spec document");
+    expect(error.message).toContain("has no spec documents");
     expect(error.hint).toContain("spec-doc --page=demo");
   });
 
   it("to be exit 2 naming only the test that changed since its block was written", () => {
-    writeDocument();
+    writeDocuments();
     editTestFile('await expect(page.getByText("98")).toBeVisible();');
 
-    const error = refusal(() => readSpecDocument("demo", DEFINITION));
+    const error = refusal(() => readSpecDocuments("demo", DEFINITION));
 
     expect(error.exitCode).toBe(2);
     expect(error.message).toContain('"shows health score" (changed since its block was written)');

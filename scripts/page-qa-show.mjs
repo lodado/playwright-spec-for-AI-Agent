@@ -16,11 +16,13 @@ import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runMain } from "./errors.mjs";
 import { listRunnerFiles } from "./judge-verdict.mjs";
+import { reviewOf } from "./judgment.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
   parsePageArg,
 } from "./page-qa-paths.mjs";
+import { situationLines, summarizeSituation } from "./situation-report.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 
 const MAX_DETAIL = 110;
@@ -78,6 +80,9 @@ function specStaleness(judgment, specPath) {
   };
 }
 
+/** What only some checks carry: where one is from, and how its answer came about. */
+const OPTIONAL_CHECK_FIELDS = ["checkId", "document", "promise", "note", "demotedFrom", "skipReason"];
+
 function collectChecks(judgment) {
   const checks = Array.isArray(judgment?.checks) ? judgment.checks : [];
   return checks.map(entry => ({
@@ -89,6 +94,9 @@ function collectChecks(judgment) {
     evidenceRefs: Array.isArray(entry?.evidenceRefs)
       ? entry.evidenceRefs.map(String)
       : [],
+    ...Object.fromEntries(
+      OPTIONAL_CHECK_FIELDS.filter(field => entry?.[field]).map(field => [field, String(entry[field])])
+    ),
   }));
 }
 
@@ -108,7 +116,7 @@ export function buildShowReport(page) {
   // reporting the first as "not run" hides the one an operator must fix.
   const judgmentUnreadable =
     judgment === null && existsSync(paths.hermesJudgmentJson);
-  const review = readJson(paths.hermesReviewJson);
+  const review = reviewOf(judgment, readJson(paths.hermesReviewJson));
   const quarantine = existsSync(paths.runInvalidMarker)
     ? (readJson(paths.runInvalidMarker) ?? {
         reason: "unreadable quarantine marker",
@@ -142,6 +150,7 @@ export function buildShowReport(page) {
         }
       : null,
     spec: specStaleness(judgment, paths.specJson),
+    situation: summarizeSituation(judgment),
     checks: collectChecks(judgment),
     coverage: coverage
       ? {
@@ -165,6 +174,7 @@ export function buildShowReport(page) {
               detail: String(criterion?.detail ?? ""),
             })
           ),
+          unchecked: (Array.isArray(review.unchecked) ? review.unchecked : []).map(String),
         }
       : null,
     artifacts: Object.entries(paths)
@@ -196,7 +206,7 @@ function checkLines(report, { failedOnly = false } = {}) {
   }
   return table(
     checks.map(entry => [
-      entry.result,
+      entry.demotedFrom ? `${entry.result} (was ${entry.demotedFrom})` : entry.result,
       entry.item,
       entry.cause || "-",
       entry.confidence || "-",
@@ -230,6 +240,23 @@ function identityLines(report) {
     `  Target:    ${judgment.targetUrl || judgment.targetPath || "(not recorded)"}`,
     `  Plan:      ${judgment.planSource || "(not recorded)"}`,
     `  Spec hash: ${spec}`,
+  ];
+}
+
+/** A heading and its entries, or nothing. */
+function listLines(heading, entries) {
+  return entries.length ? [`  ${heading}:`, ...entries.map(entry => `    - ${entry}`)] : [];
+}
+
+/** The account of the verdict. Here is the one place that names every test it left out. */
+function accountLines({ situation }) {
+  if (!situation) return [];
+  return [
+    "Account:",
+    ...situationLines(situation).map(([label, text]) => `  ${`${label}:`.padEnd(11)} ${text}`),
+    ...listLines("Left out", situation.leftOut.map(({ item, document, because }) => `${item} (${document}.md) — ${because}`)),
+    ...listLines("Stopped while the account was read", situation.stopped),
+    "",
   ];
 }
 
@@ -294,6 +321,7 @@ export function renderShowReport(report, options = {}) {
       "",
       ...identityLines(report),
       "",
+      ...accountLines(report),
       "Checks:",
       ...checkLines(report, { failedOnly: options.failed }),
       ""
@@ -306,10 +334,7 @@ export function renderShowReport(report, options = {}) {
       lines.push(
         `  ${report.coverage.addressed}/${report.coverage.planned} planned checks addressed.`
       );
-      if (report.coverage.missing.length) {
-        lines.push("  Missing:");
-        for (const item of report.coverage.missing) lines.push(`    - ${item}`);
-      }
+      lines.push(...listLines("Missing", report.coverage.missing));
     }
     lines.push("");
   }
@@ -322,6 +347,7 @@ export function renderShowReport(report, options = {}) {
     for (const criterion of report.review.criteria) {
       lines.push(`    ${criterion.verdict.padEnd(8)} ${criterion.id} — ${truncate(criterion.detail)}`);
     }
+    lines.push(...listLines("No second look at", report.review.unchecked));
   }
   lines.push("", ...evidenceLines(report), "");
 

@@ -115,7 +115,7 @@ describe("runner-owned evidence provenance", () => {
       criteria: REVIEW_CRITERIA.map(({ id }) => ({ id, verdict: "pass" })),
     }, { checks: [{ item: "score", result: "pass", detail: 'Observed "42 pts"' }], runnerEvidence });
     expect(review.overallReview).toBe("flagged");
-    expect(review.criteria.find(({ id }) => id === "evidence-cited")?.verdict).toBe("concern");
+    expect(review.criteria.find(({ id }) => id === "evidence-cited")?.verdict).toBe("fail");
   });
 });
 

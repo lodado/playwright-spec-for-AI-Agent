@@ -27,13 +27,16 @@ import { fileURLToPath } from "node:url";
 import { redactSensitiveText } from "./agent-output.mjs";
 import { runMain, UsageError } from "./errors.mjs";
 import { listRunnerFiles } from "./judge-verdict.mjs";
+import { reviewOf } from "./judgment.mjs";
 import {
   artifactPaths,
   ensureProjectConfig,
   parsePageArg,
 } from "./page-qa-paths.mjs";
 import { injectionKinds } from "./qa-evidence.mjs";
-import { flakinessReport, readHistory } from "./qa-verdict-history.mjs";
+import { checkKey, flakinessReport, readHistory } from "./qa-verdict-history.mjs";
+import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { checkIdentity } from "./spec-annotation-reader.mjs";
 
 const HELP = `Usage: npx playwright-spec-for-ai-agent handoff --page=<slug> [options]
 
@@ -124,21 +127,33 @@ function lookup(index, item) {
   return separator === -1 ? null : (index.get(item.slice(separator + 3)) ?? null);
 }
 
-/** Index every parsed test by title, so a check can name its own source file. */
+/**
+ * Index every parsed test, so a check can name its own source file: by its id,
+ * because tests for two accounts often share a title, and by that title for a
+ * judgment that recorded no ids.
+ */
 function indexSpecTests(spec) {
   const index = new Map();
   for (const scenario of Array.isArray(spec?.scenarios) ? spec.scenarios : []) {
     for (const test of Array.isArray(scenario?.tests) ? scenario.tests : []) {
       const title = String(test?.title ?? "").trim();
       if (!title) continue;
-      index.set(title, {
+      const origin = {
+        title,
         scenarioId: String(scenario?.scenarioId ?? ""),
         sourceFile: String(test?.sourceFile ?? scenario?.sourceFile ?? ""),
         policy: String(test?.livePolicyAnnotation ?? ""),
-      });
+      };
+      index.set(title, origin);
+      index.set(checkIdentity(scenario, test), origin);
     }
   }
   return index;
+}
+
+/** The plan block of a check. Its title alone names several blocks when two accounts have a test of that title. */
+function findContract(livePlan, { item }, source) {
+  return livePlan.get(`${source?.scenarioId} — ${source?.title}`) ?? lookup(livePlan, item);
 }
 
 /**
@@ -153,7 +168,11 @@ function collectChecks(judgment, manifest) {
       ? manifest.items
       : [];
   return source.map(entry => ({
+    ...(entry?.checkId ? { checkId: String(entry.checkId) } : {}),
     item: String(entry?.item ?? "(untitled)").trim(),
+    document: entry?.document ? String(entry.document) : "",
+    promise: String(entry?.promise ?? ""),
+    note: String(entry?.note ?? ""),
     result: String(entry?.result ?? "unknown"),
     cause: entry?.cause ? String(entry.cause) : "",
     confidence: entry?.confidence ? String(entry.confidence) : "",
@@ -172,7 +191,7 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
   const paths = artifactPaths(page);
   const judgment = readJson(paths.hermesJudgmentJson);
   const manifest = readJson(paths.evidenceManifestJson);
-  const review = readJson(paths.hermesReviewJson);
+  const review = reviewOf(judgment, readJson(paths.hermesReviewJson));
   const spec = readJson(paths.specJson);
   // The plan the judge was given; the page's copy of the document only stands in
   // for a judgment whose plan is gone.
@@ -181,8 +200,8 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
   const specTests = indexSpecTests(spec);
 
   const flakiness = flakinessReport(readHistory(paths.verdictHistoryJson));
-  const flakyByItem = new Map(
-    flakiness.checks.map(check => [check.item, check])
+  const flakyByKey = new Map(
+    flakiness.checks.map(check => [checkKey(check), check])
   );
 
   const reviewCriteria = Array.isArray(review?.criteria) ? review.criteria : [];
@@ -204,9 +223,9 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
   // Enrich every check, then filter: the wipeout detector below has to see the
   // passing read-only ones to recognise the pattern at all.
   const allChecksList = collectChecks(judgment, manifest).map(check => {
-    const plan = lookup(livePlan, check.item);
-    const source = lookup(specTests, check.item);
-    const flake = flakyByItem.get(check.item) ?? null;
+    const source = specTests.get(check.checkId) ?? lookup(specTests, check.item);
+    const plan = findContract(livePlan, check, source);
+    const flake = flakyByKey.get(checkKey(check)) ?? null;
     return {
       ...check,
       contract: plan ? plan.lines : [],
@@ -269,10 +288,12 @@ export function buildHandoffReport(page, { allChecks = false } = {}) {
           source: judgment.source ? String(judgment.source) : "",
         }
       : null,
+    situation: summarizeSituation(judgment),
     review: review
       ? {
           overallReview: String(review.overallReview ?? "unknown"),
           summary: String(review.summary ?? ""),
+          unchecked: (Array.isArray(review.unchecked) ? review.unchecked : []).map(String),
           runWideFlags: [...runWide.values()],
         }
       : null,
@@ -331,7 +352,7 @@ export function detectInteractionWipeout(checks) {
  * injection-shaped. Blank input still renders a line — an empty quote block is
  * malformed markdown, and a missing detail is itself worth seeing.
  */
-function quote(text) {
+export function quote(text) {
   const value = String(text ?? "").trim();
   if (!value) return ["> (the judge recorded no detail for this check)"];
   return value.split("\n").map(line => {
@@ -375,6 +396,17 @@ function stabilityLine(check) {
   return flaky
     ? `Stability: FLAKY — ${flips} flip(s) across ${runs} same-spec run(s) (${history}). Rule out non-determinism before calling it a product defect.`
     : `Stability: steady across ${runs} same-spec run(s) (${history}).`;
+}
+
+/** The account of a verdict, in words the survey chose: an agent's, like the judge's. */
+export function quoteSituation(situation) {
+  return quote(situationLines(situation).map(([label, text]) => `${label}: ${text}`).join("\n"));
+}
+
+function reviewLine(review) {
+  if (!review) return "- Review: not run";
+  const { overallReview, unchecked } = review;
+  return `- Review: ${overallReview}${unchecked.length ? `, no second look at: ${unchecked.join(", ")}` : ""}`;
 }
 
 const TASK_FRAME = [
@@ -441,9 +473,7 @@ export function renderHandoffReport(report) {
     `- Target: ${judgment.targetUrl || "(not recorded)"}`,
     ...(report.specDir ? [`- Specs: ${shortPath(report.specDir)}`] : []),
     `- Checks: ${report.checks.length} of ${report.totalChecks} shown`,
-    ...(report.review
-      ? [`- Review: ${report.review.overallReview}`]
-      : ["- Review: not run"]),
+    reviewLine(report.review),
     ...(report.verdictStability.flaky
       ? [
           `- **The verdict itself is unstable** — ${report.verdictStability.flips} change(s) across ${report.verdictStability.runs} same-spec run(s).`,
@@ -451,6 +481,10 @@ export function renderHandoffReport(report) {
       : []),
     ""
   );
+
+  if (report.situation) {
+    lines.push("The account the verdict is about:", ...quoteSituation(report.situation), "");
+  }
 
   if (judgment.summary) {
     lines.push("Judge summary:", ...quote(judgment.summary), "");
@@ -515,12 +549,19 @@ export function renderHandoffReport(report) {
 
     const origin = [
       check.sourceFile ? `spec file \`${check.sourceFile}\`` : "",
+      check.document ? `spec document \`${check.document}.md\`` : "",
       check.scenarioId ? `scenario \`${check.scenarioId}\`` : "",
       check.policy ? `policy \`@qa-live-policy: ${check.policy}\`` : "",
     ].filter(Boolean);
     if (origin.length) lines.push(`Origin: ${origin.join(" · ")}`, "");
 
+    if (check.promise) {
+      lines.push("The promise, as the judge read the title:", ...quote(check.promise), "");
+    }
     lines.push("What the judge reported observing:", ...quote(check.detail), "");
+    if (check.note) {
+      lines.push("A difference the judge noted and did not count:", ...quote(check.note), "");
+    }
 
     if (check.evidenceRefs.length) {
       lines.push(
