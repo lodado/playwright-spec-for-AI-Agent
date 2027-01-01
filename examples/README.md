@@ -19,9 +19,8 @@ outcomes are expected offline and are not bugs:
 
 - `judge` returns `manual_review` — the fixture adapter never browsed anything,
   and a canned answer must never look like a green verdict.
-- `review` exits non-zero with `flagged` — every rubric criterion is a `concern`,
-  because the fixture reviewer examined no evidence. The demo prints the exit
-  code of any stage that did not return 0.
+- `review` exits non-zero with `flagged`, because the fixture reviewer examined no
+  evidence. The demo prints the exit code of any stage that did not return 0.
 
 ## Copyable spec files
 
@@ -53,15 +52,16 @@ src/page/{page}/__QA__/                 ← everything a run writes
 Override both in `playwright-spec-for-ai-agent.config.*`, per page under
 `pages.{page}`, or per run with `--spec-dir=` / `--output-dir=`.
 
-Next to the tests, `spec-doc` writes `{page}.qa-spec.md`: the page's spec
-document, one Given/When/Then/Never block per test. Review and commit it; `judge`
-judges against it.
+Next to the tests, `spec-doc` writes the folder `{slug}.qa-spec/`: the page's spec
+documents, one per top-level `test.describe`. Each says for which account it counts
+and holds one Given/When/Then/Never block per test. Review and commit them; `judge` reads
+those that fit the account and judges against them.
 
 Inside the output directory, with `{slug}` being the page id (`/` → `-`):
 
 ```text
 {slug}-qa-spec.json                     spec
-{slug}-qa-spec-live.json / .md          abstract-ai   ← a copy of the spec document
+{slug}-qa-spec-live.json / .md          abstract-ai   ← a copy of the spec documents
 {slug}-qa-abstract-audit.json           abstract-ai
 {slug}-qa-judge-plan.md                 judge
 {slug}-hermes-judgment.json / .md       judge         ← the verdict

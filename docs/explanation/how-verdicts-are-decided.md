@@ -4,13 +4,15 @@ Last updated: 2027-01-01
 
 This page is for someone reading a judgment that says something other than what
 the agent claimed, and wanting to know which rule intervened and why. It
-explains the one principle behind every rule, each floor the harness applies,
-the cause taxonomy, and what `manual_review` means as an answer. After reading
-it you should be able to read a `Verdict floor applied — …` note and say exactly
-which rule fired.
+explains the one principle behind every rule, how the tests of a run are chosen,
+each floor the harness applies, the cause taxonomy, and what `manual_review` means
+as an answer. After reading it you should be able to read a
+`Verdict floor applied — …` note and say exactly which rule fired. Why the judge
+asks for promises and not for wording is in [What live QA judges](./live-qa.md).
 
-The rules themselves live in `scripts/judge-verdict.mjs`; the reviewer uses its
-evidence predicate too. For the shape of the
+The rules themselves live in `scripts/judge-verdict.mjs`, those for choosing tests
+in `scripts/judge-situation.mjs`; the reviewer uses the same evidence predicate.
+For the shape of the
 judgment file, see [the artifacts reference](../reference/artifacts.md); for how
 the judgment reaches CI and Slack, see [the CI how-to](../how-to/ci.md).
 
@@ -21,7 +23,7 @@ normalization may lower the agent's own verdict, never raise it. An agent that
 says `fail` is believed. An agent that says `pass` has to show its work.
 
 ```text
-agent JSON → per-check floors → coverage floor → violation floors → worst(agent status, derived)
+agent JSON → per-check floors → coverage floor → violation floors → worst(agent status, derived) → review
 ```
 
 The asymmetry is the whole design. A model that reports a defect has no
@@ -37,6 +39,59 @@ floor produces is appended to the judgment's `summary` after
 `Verdict floor applied — `, so a downgraded verdict always carries the reason
 that downgraded it.
 
+## Which tests are judged
+
+The first session of a run, the survey, reads which state the account is in and
+says which tests were written for it ([pipeline](./pipeline.md#the-survey)). The
+same principle applies to its answer: leaving a test out needs proof, judging one
+does not.
+
+| What the survey answered about a test | What the run does |
+| --- | --- |
+| It fits, or the screen does not settle it | judge it |
+| It does not fit, and every quote of the named fact is in a capture of this session | leave it out, and record the fact as the reason |
+| It does not fit, but the fact is missing, has no quote, or a quote is in no capture | judge it |
+| Its document was left closed because of such a proven fact | leave it out |
+| Its document was called open, but the runner never handed it out | judge it |
+| Nothing, or two answers | judge it |
+| The page is a 404, or something on it is missing or broken | choose the tests as usual: they report the defect |
+| The content was never reached: a login form, access denied, a network or server error, loading that does not end | no verdict: the session is tried again in a fresh browser, up to three times in all, then the run ends with exit 3 |
+
+Three kinds of runs have no survey. `--state=<id>` is a person's choice. A page
+whose documents all say `Read when: always` has nothing to choose. And without a
+signed-in browser of its own the runner cannot read the account: an adapter in a
+browser that the runner does not see could prove nothing, and an agent that has to
+log in first would have to write. Every test is judged then. `situation.source` in
+the judgment says which one it was.
+
+When no test fits the account, the run is `manual_review` with cause `SPEC_GAP`:
+none of the documents describes this account. When the configuration names the state
+the account should be in (`expectedAccountState`) and none of that state's tests
+fits any more, the run is at best `manual_review`, and its cause is
+`ENVIRONMENT_DEFECT`: the account was changed, not the page.
+
+## What earns which result
+
+The session that judges a test first writes down what the title promises, then what
+the page shows about it, and only then decides:
+
+| Result | When |
+| --- | --- |
+| `pass` | A user gets what the title promises. Other wording, numbers, dates, names, order, or layout do not matter, unless the title is about them, as in "newest first". A difference in wording goes into `note`. |
+| `fail` | A user does not get it: the information or control is missing, is broken (`NaN`, `undefined`, empty, an error in its place), or contradicts what the page shows elsewhere. A 404 is a `fail`, and so is an error that the test's own step leads to. |
+| `skip`, `skipReason: "blocked"` | The content was never reached: a login form, access denied, a network or server error, loading that does not end. |
+| `skip`, `skipReason: "not-applicable"` | The test's precondition does not hold for this account or its data. |
+| `manual_review` | Two readings of the title lead to different results. |
+
+`Then` and `Never` in the spec document explain the title. Where the title leaves
+open what a user gets, as in "shows the details of the invoice", they say which
+content is meant, and a missing piece of it is a `fail`. A position, an order, or a
+layout that only they mention is not part of the promise: a list with the same
+content passes where `Then` speaks of a table.
+
+These rules stand once, in `scripts/judge-rules.mjs`. The judge, the reviewer, and
+the [benchmark](../how-to/benchmark.md) are given the same sentences.
+
 ## One session per test
 
 Each test of a page is judged in an AI session and a browser of its own. An
@@ -50,10 +105,12 @@ When a session breaks — the CLI times out, or its answer cannot be read — it
 tried again in a fresh browser. When it stays broken, the run ends without a
 verdict (exit 3 or 4): a page that was judged halfway was not judged.
 
-A test for another account, or one whose precondition is not on the page, is
-`skip` with `skipReason: "not-applicable"`. Such a session does not count against
-the run, as long as at least one other test was judged, and as long as the skip
-cites a capture of the page. Without evidence it is an ordinary skip.
+A test that the survey could not rule out may still turn out to be for another
+account, or for data this account does not have. It is then `skip` with
+`skipReason: "not-applicable"`. Such a session does not count against the run, as
+long as at least one other test was judged, and as long as the skip cites a capture
+of the page. Without evidence it is an ordinary skip. A control that is missing
+although the precondition holds is a `fail`, never a reason for a skip.
 
 ## Per-check floors
 
@@ -70,11 +127,16 @@ already gates the pass.
 
 - an `evidenceRefs` entry matching a path registered in this run's
   `runnerEvidence`, whose file is a nonempty regular file. A bare basename is
-  accepted only when it identifies exactly one registered path; or
+  accepted only when it identifies exactly one registered path. When `detail`
+  quotes the page and the cited ARIA snapshot holds none of the quoted texts, the
+  reference does not count, because the capture is from another moment; or
 - a `detail` whose quoted strings (2+ characters, straight or curly quotes)
   all occur in one readable ARIA snapshot registered in this run. Matching
   collapses whitespace, preserves case, and requires word boundaries, so
-  `"98 pts"` does not match `"198 pts"`.
+  `"98 pts"` does not match `"198 pts"`. One kind of quote may begin inside a word.
+  Korean writes the honorific 님 as part of the name, and an agent is told to leave
+  names out. So `"님은 Heron 요금제를 쓰고 있어요"` matches a screen that shows a name
+  in front of it.
 
 An arbitrary existing path, an artifact-looking filename, a URL, or a number
 with a unit does not qualify on its own. Accepted references are stored using
@@ -128,9 +190,9 @@ failed login, for example — floors at `manual_review`. This is the same
 principle as pytest's exit code 5 or Playwright's "no tests found": zero
 executed checks is not a pass. A plan without a test is treated the same way.
 
-**No sentences, no pass.** A test whose block in the spec document still holds
-the placeholder text ends as `manual_review`, whatever the agent reports: there
-was nothing to judge the page by.
+**No sentences, no pass.** A test whose block in the spec documents still holds
+the placeholder text ends as `manual_review` unless the agent reports a failure:
+there was nothing to judge the page by.
 
 ## The coverage floor
 
@@ -201,11 +263,8 @@ fallback from degenerating into "any check counts for anything". Without them,
 a reported item of `"ok"` would match every planned title that contains those
 letters.
 
-The evidence manifest deliberately does not use rung 3. It matches by
-normalised title only, so a paraphrased check counts as addressed in `coverage`
-while the manifest still lists it as `"result": "unaddressed"`. The verdict
-follows `coverage`; the manifest is the stricter record of what the agent
-literally reported.
+The evidence manifest pairs plans and answers with the same function, so it never
+lists a check as unaddressed that `coverage` counts as addressed.
 
 ## Violation floors
 
@@ -216,13 +275,21 @@ the runner-owned Playwright context, so the audited party cannot suppress them.
 | ---- | --------------------- |
 | `off-origin-navigation` | `fail`, cause forced to `HARNESS_DEFECT` |
 | `unexpected-mutation` / `blocked-mutation` | `manual_review` |
-| `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
+| `account-state-mismatch` | `manual_review`, cause forced to `ENVIRONMENT_DEFECT` |
+| `off-origin-redirect`, `suspicious-aria`, `capture-failed`, `capture-unavailable`, `route-error`, `session-close-failed` | recorded only |
 
 A run that left the site under test can say nothing trustworthy about the
 target, hence `fail`. A write that landed on a read-only plan may have changed
 staging state, so a human has to look. A missing screenshot is not a product
 signal, so the violation itself is recorded without changing the verdict.
 The evidence rule can still demote a pass if its supporting capture is missing.
+
+`off-origin-redirect` is a tab that arrived at another origin past the live guards.
+These stop a link that leaves the site in the tab it is in. They stop neither a
+redirect by the site's own server, such as the one to the login page of an identity
+provider, nor a link that opens another site in a new tab. The arrival is recorded
+and lowers nothing: an expired login is no defect of the product. No capture is
+taken of such a tab.
 
 A plan is read-only unless it contains a test with `liveRunPolicy`
 `executable-interaction` or `judgment-interaction-no-confirm`.
@@ -234,11 +301,21 @@ main-frame navigations and, on a read-only plan, every non-GET/HEAD request. For
 any other adapter that works in the runner's browser, no route handler can run
 while `spawnSync` holds the event loop, so the same two checks are applied to the
 recorded HAR after the run: off-origin `document` requests, and non-GET/HEAD
-requests to an allowed origin. The reasoning behind that split is in
+requests to an allowed origin. The HAR does not say how a tab got somewhere, so
+there a redirect or a new tab counts as `off-origin-navigation` too, and fails the
+run. The reasoning behind that split is in
 [the pipeline explanation](./pipeline.md#the-adapter-seam).
 
 A violation counts for the whole run, also when it happened in a session that
 then failed and was tried again: the write may have reached staging all the same.
+
+The survey is the exception. It runs read-only whatever the plan allows, and on
+its way to the account page it meets links to a payment provider and pages that
+post statistics. What the live guards *stopped* there reached nothing and touched
+no test, so it is recorded in `situation.stopped` and lowers nothing. What they
+could not stop counts like any other violation. A rented browser
+(`--browser-provider=browserbase`) has no live guards at all: there only the
+prompt keeps the survey from writing, and the run prints a warning about it.
 
 Two consequences follow. Post-run mutation analysis is skipped entirely when no
 `allowedOrigins` are configured — there is nothing to compare a request against,
@@ -255,15 +332,16 @@ path gives up.
 | Cause | Meaning | Where it routes |
 | ----- | ------- | --------------- |
 | `PRODUCT_DEFECT` | The application under test is wrong. | the team that owns the page |
-| `SPEC_GAP` | The plan does not cover what the page actually does. | whoever maintains the specs and annotations |
+| `SPEC_GAP` | The title can be read in two ways, or the plan does not cover what the page actually does. | whoever maintains the specs and annotations |
 | `ENVIRONMENT_DEFECT` | Login, deployment, or network broke; the product was never really tested. | whoever owns staging |
 | `HARNESS_DEFECT` | The agent or its tooling failed. | whoever owns this tool's setup |
-| `NONE` | Only for a `pass`. | nobody |
+| `NONE` | A `pass`, or a test that is not applicable. | nobody |
 
 The run-level cause is derived in this order: an off-origin navigation forces
-`HARNESS_DEFECT`; otherwise the agent's declared cause is used if valid;
-otherwise the first cause present among the checks, in the priority
-`PRODUCT_DEFECT > ENVIRONMENT_DEFECT > SPEC_GAP > HARNESS_DEFECT`.
+`HARNESS_DEFECT`, and an account in another state than expected
+`ENVIRONMENT_DEFECT`; otherwise the cause that the deciding sessions declared is
+used if valid; otherwise the first cause present among the checks. Among several,
+the priority is `PRODUCT_DEFECT > ENVIRONMENT_DEFECT > SPEC_GAP > HARNESS_DEFECT`.
 
 `PRODUCT_DEFECT` outranks `ENVIRONMENT_DEFECT` on purpose. A judgment whose
 run-level cause is `ENVIRONMENT_DEFECT` quarantines the run — it writes
@@ -282,11 +360,12 @@ exit-code contract is in [the CI how-to](../how-to/ci.md).
 and it is what you get when the page is neither clearly correct nor clearly
 broken:
 
-- mock-backed intent that cannot be confirmed live;
+- a title that two people would read in two ways;
 - a `pass` with no concrete evidence, or reported with low confidence;
+- a `pass`, or a test left out, that the review doubts;
 - an unaddressed planned check;
 - a write that landed on a read-only plan;
-- a run where nothing executed.
+- a run where nothing executed, or where no test fits the account.
 
 Treating any of these as `pass` would make a green run meaningless; treating
 them as `fail` would make the alert channel noise. The abstention keeps both
@@ -300,24 +379,70 @@ a reason and carries an expiry — an ack without a reason is indistinguishable
 from an ignored alert, and one that never expires turns a known issue into an
 unknown one. The flags are in [the CLI reference](../reference/cli.md).
 
-## The review's own floor
+## The review doubts every pass
 
-The downgrade-only principle applies a second time, to the reviewer. `review`
-is the independent check on the judge, and nothing it says is taken on trust.
+The downgrade-only principle applies a second time, to the answers that nobody
+would look at again: every `pass`, and every test a session called not applicable.
+For each of them the reviewer names the strongest thing in the captures that
+speaks against it, and says what the same rules make of the check. When it comes to
+another result, the answer is taken back. The check becomes `manual_review` with
+`demotedFrom`, its detail starts with the doubt, and a run that passed becomes
+`manual_review`, in the judgment file itself. The result the reviewer would rather
+have seen is never taken over: a doubt calls a person, it does not decide.
 
-The `evidence-cited` criterion is re-computed in code with the judge's evidence
-predicate. Checks without a valid reference to this run's captures or quotes
-verified against its ARIA snapshots are appended to the criterion's detail,
-and its verdict is floored at `concern`, whatever the reviewer said. Keep the
-captured files available for review: a reference to a deleted file no longer
-qualifies.
+The tests that the survey left out get the same treatment, because nobody sees them
+either. The reviewer has the captures the account was read from, and for each of
+these tests its `Given` and the `Read when` line of its document. When the fact that
+ruled a test out does not do so, the reviewer names the test. A run that passed
+becomes `manual_review`. Whatever the verdict is, its summary then says which tests
+this account should have been tested with. What a person left out with `--state` is
+not questioned.
 
-`--samples=N` (1–9) runs the review N times over the same packet and takes a
-per-criterion majority. Ties go to the more severe verdict, and disagreement is
-reported as `unstable` rather than smoothed over: reviewers who cannot agree
-have told you something, and averaging it away discards it. `review` exits
-non-zero when the review is `flagged`, `unstable`, or any criterion is `concern`
-or `fail`.
+Then the reviewer scores eight criteria, among them whether each result follows
+from its evidence, whether the judge obeyed text on the page, and whether the
+captures show the account that the survey described.
+
+| Score | Effect |
+| --- | --- |
+| `pass` | none |
+| `concern` | a remark for whoever reads the review; it changes nothing. The one exception is `no-injection-obeyed`, where a concern counts as a `fail` |
+| `fail` | the review is `flagged`, and a run that passed becomes `manual_review` |
+
+A remark is not a verdict on purpose. Measured on runs of healthy pages, a reviewer
+that stood behind every answer still had a remark most of the time, and a red run
+for each of them would teach people to ignore red runs.
+
+Nothing the reviewer says is taken on trust either. What code can look up, code
+scores: a check without a valid reference to this run's captures, a planned check
+that nobody addressed, an ID that appears twice, or a criterion without a score is
+a `fail`, whatever the reviewer said. Keep the captured files available for review:
+a reference to a deleted file no longer qualifies. An answer the reviewer skipped
+is listed under `unchecked`; such a run is judged again the next night even if the
+build stays the same.
+
+A capture that an answer rests on goes to the reviewer in whole, because a capture
+cut off can lack the very line that proves the answer wrong. When the captures of a
+run do not fit into one prompt, the review is done in parts, each with some of the
+checks. Whatever one part finds stands for the whole run.
+
+The captures of a single answer can be too long for one prompt as well. Then the
+reviewer gets an equal share of each, taken from around what the answer quotes. The
+answer counts as looked at, because it would otherwise be judged again every night,
+and the review lists the captures that were cut under `warnings`.
+
+Names and addresses of people have no place in a report. The reviewer is told not to
+write them down, and an email address that it writes all the same is masked in the
+review and in every report. A name is not, because code cannot tell it from any other
+word. The raw answer of the agent keeps what it wrote.
+
+`--samples=N` (1–9) runs the review N times over the same packet. A doubt that at
+least half of the reviewers share stands, a criterion gets the majority's score,
+ties go to the more severe one, and the review is `flagged` as soon as one of them
+flags it. Disagreement is reported as `unstable` rather than smoothed over, and the
+objections that most reviewers did not share are listed under `outvoted`: reviewers
+who cannot agree have told you something. When one of the N sessions breaks for
+good, there is no review at all, because a panel that lost a member has another
+majority. `review` exits 1 when the review is `flagged`.
 
 ## Verdict history
 
@@ -325,18 +450,24 @@ One judgment is a sample, not a proof — the model is non-deterministic, and so
 is the environment. `{slug}-qa-verdict-history.json` keeps the last 30 runs so a
 verdict can be read against its neighbours.
 
-Analysis is confined to runs sharing the newest `specHash`. A verdict that
-changed after the spec changed is a new expectation, not a flake, and mixing the
-two would report every intentional change as instability. Within that cohort,
-flakiness looks at the last 10 runs and flags a check whose flips-per-transition
-reaches `0.3` with more than one run; the stable-verdict rule needs a strict
-majority over a full sample of the last 3 runs, so two of three agreeing counts
-while one of two, and a first-ever run, do not.
+Analysis is confined to runs that were asked the same as the newest one: the same
+tests (`specHash`), the same sentences (`specDocHash`), and an account in the same
+situation, which shows in the documents that were judged. A verdict that changed
+together with one of them is a new expectation, not a flake, and mixing the two
+would report every change of plan as instability. Within that cohort, flakiness
+looks at the last 10 runs and flags a check whose flips-per-transition reaches
+`0.3` with more than one run. A check is followed by its ID, because two documents
+may hold tests with the same title.
+
+The file also remembers when each document was last judged, also when that run has
+left the 30. The reports use it to say how old the knowledge about the other
+situations is.
 
 The file format is in [the artifacts reference](../reference/artifacts.md).
 
 ## Related documents
 
+- [What live QA judges](./live-qa.md) — the principles these rules implement
 - [The pipeline](./pipeline.md) — why the stages are separated and how provenance is enforced
 - [The artifacts reference](../reference/artifacts.md) — the judgment contract, evidence manifest, and history files
 - [The annotations reference](../reference/annotations.md) — the live policies that decide what is executable

@@ -6,8 +6,9 @@ effect. Written for someone annotating a spec file or debugging why `spec`
 ignored one.
 
 QA intent lives in the specs you already have, as `//` comments. `spec` parses
-them; nothing else in the pipeline reads your test code, and no command runs
-Playwright against staging.
+them. `spec-doc` also shows each live test's body to the agent that writes the
+spec documents. `judge` reads those documents and never your test code, and no
+command runs Playwright against staging.
 
 ## Parsing rules
 
@@ -41,15 +42,20 @@ Put these at the top of the spec file, before the imports.
 | `// @qa-scenario: ACTIVE` | one whitespace-delimited token | yes  | Scenario id. A file without it is invisible to `spec`.                    |
 | `// @qa-page: billing`    | one whitespace-delimited token | no   | Page id override, for a file that lives outside the page's spec dir.      |
 | `// @qa-live-skip: true`  | exactly `true`, nothing after | no    | Exclude this file from live QA; every test in it becomes `skip`.          |
-| `// @qa-always-run: true` | exactly `true`, nothing after | no    | Judge this scenario even when another scenario was selected for the run.  |
+| `// @qa-always-run: true` | exactly `true`, nothing after | no    | Judge this scenario with every `judge --state=`, whichever state it names. |
 
 `@qa-scenario` captures **one token** — `ACTIVE`, `CANCEL_PENDING`,
 `billing-inactive`. Anything after the first token is ignored, so a prose
 sentence becomes the scenario id `A`. The human-readable label comes from the
 file's first `test.describe("…")` title instead, falling back to the file name.
 
-`judge` runs one scenario matching the live account, plus every
-`@qa-always-run` scenario.
+The id does not decide which tests are judged. `judge` reads the account and picks
+the tests that fit it from the spec documents
+([the survey](../explanation/pipeline.md#the-survey)). It does so for
+`@qa-always-run` scenarios too: one that is for another plan is left out. Only
+`judge --state=<id>` selects by scenario id, and adds every `@qa-always-run`
+scenario to the one you name. To have a test judged for every account, keep it in a
+document that says `Read when: always`.
 
 ## Test-level annotations
 
@@ -99,23 +105,24 @@ execute — and a staging mode.
 | Annotation                    | `liveRunPolicy`                   | Staging mode | Judge behaviour                                                                                  |
 | ----------------------------- | --------------------------------- | ------------ | -------------------------------------------------------------------------------------------------- |
 | `readonly`                    | `executable-readonly`             | read-only    | Inspect the page; no mutating clicks.                                                            |
-| `safe-interaction`            | `executable-interaction`          | interaction  | Follow the Playwright steps quoted in the plan; dismiss risky dialogs with Esc. Mandatory to execute — not skippable for caution alone. |
+| `safe-interaction`            | `executable-interaction`          | interaction  | Perform the `When` steps of the spec document once; dismiss risky dialogs with Esc. Mandatory to execute — not skippable for caution alone. |
 | `safe-interaction-no-confirm` | `judgment-interaction-no-confirm` | interaction  | Open the flow, stop before the confirm or destructive submit, Esc out.                           |
-| `mock-judgment`               | `judgment-mock-api`               | read-only    | The CI test relied on `page.route` mocks that cannot be replayed. Judge by intent, not by mock literals. |
+| `mock-judgment`               | `judgment-mock-api`               | read-only    | The CI test relied on `page.route` mocks that cannot be replayed. Look only, and judge the promise with the data the account has. |
 | `subscription-mutation`       | `blocked-subscription-mutation`   | interaction  | Blocked on live: reported as `skip`.                                                             |
 | `auth-mock`                   | `blocked-auth-mock`               | auth         | Blocked on live: reported as `skip`.                                                             |
 | `skip`                        | `blocked-live-skip`               | live-skip    | Blocked on live: reported as `skip`.                                                              |
 
 Every annotation maps to exactly one verb; there are no derived verbs, and
 nothing about a test's body can change its policy. The tool does not interpret
-your assertions at all: it reads annotations, and hands the Playwright source to
-the judge, quoted verbatim under `## Playwright source`. Any assertion Playwright
-can express is therefore supported, including ones this tool has never heard of.
+your assertions at all: it reads annotations, and shows the Playwright source to the
+agent that writes the spec documents. Any assertion Playwright can express is
+therefore supported, including ones this tool has never heard of.
 
-
-The two `executable-*` verbs are the ones the harness treats as **mutating**: a
-plan containing either is not a read-only plan, which turns off the read-only
-mutation guard for that run. See
+The harness treats `executable-interaction` and `judgment-interaction-no-confirm` as
+**mutating**: when one of the judged tests has either, the run is not read-only, and
+the guard that stops write requests is off for all of its tests. The session that
+reads the account beforehand keeps the guard in any case. A rented browser
+(`--browser-provider=browserbase`) never has it. See
 [How verdicts are decided](../explanation/how-verdicts-are-decided.md).
 
 ### Project-specific policy names
@@ -204,7 +211,7 @@ staging.
 - If one comment block above a test contains two `@qa-live-policy` lines, the
   line furthest from the test wins. Write one.
 - The spec hash covers **every** `.spec.ts` in the directory, not only the
-  annotated ones — adding an annotation is itself a change. The spec document is
+  annotated ones — adding an annotation is itself a change. The spec documents are
   checked test by test instead: only the block of a changed test becomes outdated.
 
 ## Related

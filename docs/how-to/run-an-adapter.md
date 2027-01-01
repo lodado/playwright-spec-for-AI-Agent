@@ -100,7 +100,9 @@ provides. Each QA call uses a temporary Hermes home and disables memory tools.
 In runner-owned browse sessions, Hermes also receives `qa_checkpoint` and
 `qa_upload_fixture` through an isolated native plugin. A checkpoint saves the
 current screenshot and ARIA snapshot under the exact planned `checkId`; the
-agent should capture a dialog or progress state before it disappears. Uploads
+agent should capture a dialog or progress state before it disappears. In the
+session that reads the account, `qa_read_document` takes the place of the upload
+tool: it opens one of the page's spec documents. Uploads
 attach only the declared fixture bytes to one main-frame file input on an
 allowed page. The returned receipt records the filename, size, SHA-256 hash,
 and owning check ID. It proves attachment, so the agent must still observe and
@@ -207,7 +209,9 @@ Uploads work the same way. The prompt also names
 `node <package>/scripts/qa-upload-fixture.mjs <checkId> <full-url> <fixture> [selector]`;
 the runner attaches the declared fixture bytes and returns a receipt, under the
 same rules as Hermes's `qa_upload_fixture`. The upload preflight probes this
-runner-owned bridge directly, without a model call.
+runner-owned bridge directly, without a model call. The session that reads the
+account gets `node <package>/scripts/qa-read-document.mjs <name>` instead, which
+prints one of the page's spec documents.
 
 ### Exec with Codex and agent-browser
 
@@ -352,7 +356,7 @@ With one adapter configured, run these commands in order:
 ```bash
 npx playwright-spec-for-ai-agent doctor --page=pricing
 npx playwright-spec-for-ai-agent spec-doc --page=pricing
-# Read the spec document it wrote, correct it, and commit it.
+# Read the spec documents it wrote, correct them, and commit them.
 npx playwright-spec-for-ai-agent judge --page=pricing
 npx playwright-spec-for-ai-agent review --page=pricing
 npx playwright-spec-for-ai-agent show --page=pricing

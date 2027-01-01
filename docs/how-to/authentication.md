@@ -126,7 +126,7 @@ decides whether httpOnly cookies survive:
 
 | Adapter `auth`                        | Seeded into                             | httpOnly cookies |
 | ------------------------------------- | --------------------------------------- | ---------------- |
-| `cdp-attach` (`hermes`)               | the runner's own profile, over CDP      | work             |
+| `cdp-attach` (`claude`, `codex`, `hermes`) | the runner's own profile, over CDP | work             |
 | `self-prelogin` (`aside`)             | Aside's browser, via `aside repl`       | rejected         |
 
 On a `self-prelogin` adapter the seeding goes through `document.cookie`, which
@@ -203,8 +203,9 @@ borrows the session.
    `QA_BROWSER_CDP_URL` is the environment equivalent; the flag wins over it.
 
 The flag only applies to adapters whose capability is `auth: "cdp-attach"`
-(`hermes`, or `exec` with `QA_AGENT_AUTH=cdp-attach`). Other adapters never read
-`BROWSER_CDP_URL`, so passing it changes nothing.
+(`claude`, `codex`, `hermes`, `stagehand`, or `exec` with
+`QA_AGENT_AUTH=cdp-attach`). Other adapters never read `BROWSER_CDP_URL`, so passing
+it changes nothing.
 
 **Never point this at your everyday Chrome profile.** Attaching hands the agent
 every session in that profile. The throwaway `--user-data-dir` in the recipe is
@@ -249,7 +250,9 @@ can capture depends on how that context came to exist.
   [adapters reference](../reference/adapters.md#capability-descriptor) lists
   which adapters those are.
 - **`close()` disconnects; it never closes your browser.** The tool did not
-  launch it, so it is not the tool's to close. The window stays as you left it.
+  launch it, so it is not the tool's to close. Your tabs stay open too. Only the
+  tabs that opened during a test are closed after it, and a tab of yours that was led
+  to another site is emptied: the next test could not attach otherwise.
 - **The CDP endpoint is unauthenticated** for as long as the run lasts, on both
   the `login` and the attach path. Chromium offers no CDP auth; the mitigations
   are the loopback bind and the endpoint's lifetime.

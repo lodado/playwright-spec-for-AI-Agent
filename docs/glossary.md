@@ -25,8 +25,10 @@ See [Adapters reference](./reference/adapters.md).
 
 The origins a run may navigate to, from `staging.allowedOrigins` or
 `pages.{page}.allowedOrigins`. Navigating outside them records an
-`off-origin-navigation` violation, which fails the run. A page with its own
-`baseUrl` does not inherit the global list.
+`off-origin-navigation` violation, which fails the run. Where the live guards work, a
+redirect by the site's own server or a link that opens a new tab records
+`off-origin-redirect` instead, which does not. A page with its own `baseUrl` does not
+inherit the global list.
 See [Configuration reference](./reference/configuration.md).
 
 ## attached browser
@@ -35,7 +37,8 @@ A browser the operator started and signed into, which `judge` borrows over CDP
 via `--cdp-url=` or `QA_BROWSER_CDP_URL`. It is the path for identity providers
 that refuse automation-controlled browsers. An attached browser records a trace,
 screenshots, and aria snapshots, but no HAR and no video. The request guards
-cover all of its tabs while a run is connected, so keep one for QA only.
+cover all of its tabs while a run is connected, and a tab that opens meanwhile is
+closed after the test, so keep a browser for QA only.
 See [Authenticate a judge run](./how-to/authentication.md).
 
 ## capability descriptor
@@ -104,8 +107,9 @@ See [Configuration reference](./reference/configuration.md).
 
 ## planned check
 
-One block of the spec document that this run asks an agent about, in an AI
-session of its own. `coverage.planned`
+One block of the spec documents that this run asks an agent about, in an AI
+session of its own. Tests that the survey left out are not planned.
+`coverage.planned`
 counts one entry per block, duplicates included — the same title is legitimately
 planned once per scenario.
 See [How a verdict is decided](./explanation/how-verdicts-are-decided.md#the-coverage-floor).
@@ -121,10 +125,11 @@ See [Troubleshooting](./troubleshooting.md#the-run-is-quarantined).
 ## review packet
 
 `{slug}-hermes-judge-review-packet.md`, the reviewer's entire input: the pinned
-plan, the judgment verbatim, the runner-captured filenames, the flagged
-accessible names, and that run's ledger entries. The reviewer must echo the
-packet's SHA-256 back, or its answer is rejected.
-See [How a verdict is decided](./explanation/how-verdicts-are-decided.md#the-reviews-own-floor).
+plan, the judgment verbatim, the runner-captured filenames, the text of the
+captures, the flagged accessible names, and that run's ledger entries. The
+reviewer must echo the packet's SHA-256 back, or its answer is rejected. When the
+captures do not fit into one prompt, there is a packet per part (`-part2` and so on).
+See [How a verdict is decided](./explanation/how-verdicts-are-decided.md#the-review-doubts-every-pass).
 
 ## run id
 
@@ -149,8 +154,8 @@ See [Artifacts reference](./reference/artifacts.md#runner-evidence).
 ## scenario
 
 An account state a spec file is written for, declared with `// @qa-scenario: ID`
-at the top of the file. `judge` picks one scenario matching the live account,
-plus every scenario marked `@qa-always-run`.
+at the top of the file. It is a label for people and for `--state=ID`. Which tests
+a run judges follows from the spec documents and the account, not from this ID.
 See [Annotations reference](./reference/annotations.md).
 
 ## session profile
@@ -161,26 +166,35 @@ written only when the cookie jar actually changed, so an aborted login is not
 mistaken for a stored session.
 See [Authenticate a judge run](./how-to/authentication.md).
 
+## situation
+
+The state an account and its data are in, such as "on the Basic plan, not
+cancelled, credits left". A verdict holds for the situation it was judged in, so
+the judgment records it as `situation`: the facts that were read, the documents
+that were judged, and every test that was left out with the fact that excludes it.
+See [What live QA judges](./explanation/live-qa.md).
+
 ## spec artifact
 
 `{slug}-qa-spec.json`, the machine-readable form of the annotated Playwright
 specs that `spec` parses.
 See [Pipeline](./explanation/pipeline.md).
 
-## spec document
+## spec documents
 
-`{page}.qa-spec.md`, one file per page next to its Playwright tests, with one
-Given/When/Then/Never block per test. `spec-doc` drafts it, you correct and
-commit it, and `judge` judges against it and nothing else. It states what should
-be observable on staging, not how to click.
-See [Artifacts reference](./reference/artifacts.md#the-spec-document).
+The Markdown files in `{slug}.qa-spec/`, next to the page's Playwright tests: one
+per situation, each with a `Read when` line that says which account it is for, and
+one Given/When/Then/Never block per test. `spec-doc` drafts them, you correct and
+commit them, and `judge` judges against them and nothing else. They state what
+should be observable on staging, not how to click.
+See [Artifacts reference](./reference/artifacts.md#the-spec-documents).
 
 ## spec hash
 
 The `sha256:` digest of the spec artifact, stamped onto everything derived from
-it. `judge` refuses a spec document that does not match the tests, and `review`
+it. `judge` refuses spec documents that do not match the tests, and `review`
 refuses a judgment whose hash disagrees with the plan's.
-See [How a verdict is decided](./explanation/pipeline.md#the-provenance-chain).
+See [The pipeline](./explanation/pipeline.md#the-provenance-chain).
 
 ## storage state
 
@@ -214,9 +228,10 @@ See [How a verdict is decided](./explanation/how-verdicts-are-decided.md).
 ## violation
 
 Something the harness observed about the run itself rather than about the page:
-an off-origin navigation, a write on a read-only plan, a capture that failed or
-was unavailable, a route error, or an unclean session close. Three kinds move
-the verdict; the rest are recorded.
+an off-origin navigation or redirect, a write on a read-only plan, an account in
+another state than expected, a capture that failed or was unavailable, a route
+error, or an unclean session close. Four kinds move the verdict; the rest are
+recorded.
 See [Artifacts reference](./reference/artifacts.md#violation-kinds).
 
 ## Related pages

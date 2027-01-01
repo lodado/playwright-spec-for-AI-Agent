@@ -9,9 +9,10 @@ design rests on: staging is never driven by Playwright. After reading it you
 should be able to predict which stage a given failure belongs to, and why a
 stage refuses input that another stage produced.
 
-Procedures live elsewhere. To run the pipeline, follow
-[the getting-started tutorial](../get-started.md); for the flags each command
-takes, see [the CLI reference](../reference/cli.md).
+What the judge asks of a page, and why it reads the account first, is in
+[What live QA judges](./live-qa.md). Procedures live elsewhere. To run the
+pipeline, follow [the getting-started tutorial](../get-started.md); for the flags
+each command takes, see [the CLI reference](../reference/cli.md).
 
 ## The problem one agent cannot solve
 
@@ -39,9 +40,9 @@ spec → abstract-ai → judge → review → slack · issues (optional)
 | Stage | Consumes | Produces | Agent |
 | ----- | -------- | -------- | ----- |
 | `spec` | `@qa-scenario`-annotated Playwright specs in the page's spec directory | `{slug}-qa-spec.json` | none |
-| `abstract-ai` | `{slug}-qa-spec.json` and the tests' source | the page's spec document `{page}.qa-spec.md`, next to the tests | text-only, 2 turns |
-| `judge` | the spec document and the staging URL | `{slug}-qa-judge-plan.md`, `{slug}-hermes-judgment.json`/`.md`, `{slug}-qa-evidence-manifest.json`, `{slug}-qa-report.ctrf.json`, `evidence/` | browsing |
-| `review` | the judgment and the pinned judge plan | `{slug}-hermes-judge-review-packet.md`, `{slug}-hermes-judge-review.json`/`.md` | text-only |
+| `abstract-ai` | `{slug}-qa-spec.json` and the tests' source | the page's spec documents in the folder `{slug}.qa-spec/`, next to the tests | text-only, 2 turns |
+| `judge` | the spec documents and the staging URL | `{slug}-qa-judge-plan.md`, `{slug}-hermes-judgment.json`/`.md`, `{slug}-qa-evidence-manifest.json`, `{slug}-qa-report.ctrf.json`, `evidence/` | browsing: one session for the account, then one per test |
+| `review` | the judgment, the pinned judge plan, and the captures | `{slug}-hermes-judge-review-packet.md`, `{slug}-hermes-judge-review.json`/`.md`; lowers the judgment where it doubts it | text-only |
 | `slack` | the judgment, the review, and the acknowledgements | a Slack message | none |
 
 `{slug}` is the page id with `/` replaced by `-`. Every file is listed, with its
@@ -55,11 +56,15 @@ environment failure in `judge` must not be overwritten by a Slack failure, or
 the alert pages the wrong person. A stop signal sent to `nightly` alone is passed
 on to the running stage, and ends the whole run.
 
-`nightly` skips the two costly agent stages when it can. `abstract-ai` is skipped
-when the page has a spec document, because an unattended run must not rewrite
-what a person reviewed. `judge` is skipped when staging reports a build that
-already passed. A build counts as judged only once the judge reached a verdict on
-it, so a build whose judge broke is judged again the next night.
+`nightly` saves agent sessions where it can. `abstract-ai` is skipped when the
+page has spec documents, because an unattended run must not rewrite what a person
+reviewed. And where staging reports its build (`staging.versionUrl`), a night with
+the build of the last pass costs one session instead of many: `judge` reads the
+account, and keeps the pass if it covered every test that this account needs
+today. The build alone is not enough to skip a run, because the account can change
+while the build does not. A build counts as judged only once the judge reached a
+verdict on it and the review looked at every answer, so a build whose judge broke
+is judged again the next night.
 
 ## Deterministic reading before judgment
 
@@ -84,27 +89,67 @@ assertion Playwright can express.
 The annotation vocabulary and the live policies that drive this pass are in
 [the annotations reference](../reference/annotations.md).
 
-## The spec document
+## The spec documents
 
-What QA checks is one Markdown file per page, `{page}.qa-spec.md`, next to the
-page's Playwright tests. `abstract-ai` drafts it, one Given/When/Then/Never block
-per test, from the test's title and its code. The title is the authority and the
-code is reference: a test whose code drifted from its title is a problem of the
-test, not a new requirement.
+What QA checks is a folder per page, `{slug}.qa-spec/`, next to the page's
+Playwright tests. It holds one Markdown document per situation an account or its
+data can be in, and a page whose tests fit every account needs only one:
 
-The document exists so that a person can read what the judge will hold the page
+```text
+e2e/pricing/
+  active.spec.ts
+  inactive.spec.ts
+  pricing.qa-spec/
+    free.md          Read when: the account is on the Free plan.
+    growth.md        Read when: the account is on the Growth plan and nothing is cancelled.
+    trial-over.md    Read when: the trial has ended and no plan was chosen.
+```
+
+`abstract-ai` drafts them: one document per top-level `describe`, and in it one
+Given/When/Then/Never block per test, from the test's title and its code. The
+title is the authority and the code is reference: a test whose code drifted from
+its title is a problem of the test, not a new requirement.
+
+The documents exist so that a person can read what the judge will hold the page
 to, correct it, and commit it before anything is judged. That is why nothing
-rewrites it silently. An update touches only the blocks of new and changed tests,
-a block somebody edited is replaced only when asked to, and `judge` judges
-against this file alone. Without it, two runs of the same tests could judge the
-page against two different phrasings.
+rewrites them silently. An update touches only the blocks of new and changed tests
+and the `Read when` lines above them, and prints each line that it replaced.
+Whatever somebody edited is replaced only when asked to, and a block that was moved
+to another document stays there. `judge` judges against these files alone. Without
+them, two runs of the same tests could judge the page against two different
+phrasings.
+
+The `Read when` line is what the judge's first session sees of a document. It opens
+the document only when the line can fit the account, so this is the line to check
+first when you review a draft. `Read when: always` stands for a document that no
+account can do without; a page with nothing else needs no first session.
+
+## The survey
+
+`judge` therefore starts with a session that judges nothing. It reads the account
+page, if the configuration names one (`accountPath`), or looks for one, opens the
+page under test, writes down the facts that tell the documents apart, and opens the
+documents that can fit. Then it says for each of their tests whether its
+precondition holds.
+
+Its answer is a claim like any other. The code leaves a test out only when the
+agent names a fact whose quoted text is in a capture of this session, and judges
+the test in every other case. Only facts that a capture shows are handed on to the
+sessions that judge, and even there they help with a test's precondition only: what
+a page shows has to be read from that page.
+
+An account page is where a plan is cancelled. The survey therefore runs with writes
+and navigations to other sites blocked, whatever the tests may do later. What the
+guards stopped is recorded in the judgment as `situation.stopped`. They do not work
+in a rented browser, and they only record a redirect by the site's own server or a
+link that opens a new tab
+([violation floors](./how-verdicts-are-decided.md#violation-floors)).
 
 ## The pinned plan
 
-The document can change while a verdict is still being discussed. `judge`
-therefore writes the exact text it handed the agent to
-`{slug}-qa-judge-plan.md`, and `review` reads that file rather than regenerating
-anything.
+A document can change while a verdict is still being discussed. `judge` therefore
+writes the exact text of the tests it judged to `{slug}-qa-judge-plan.md`, and
+`review` reads that file rather than regenerating anything.
 
 The pin matters because `review` is a critique of a judgment, and a critique of
 a document nobody saw is confident nonsense. Reviewing the current document when
@@ -123,7 +168,14 @@ disagreement with the judge would no longer mean anything.
 `review` is bound to its input a second way: its entire input is one packet, and
 the reviewer must echo the packet's SHA-256 back. A review that echoes a
 different digest answered about a different document and is rejected as unusable
-agent output.
+agent output. A run with more captures than fit into one prompt is reviewed in
+several packets, each with some of the checks.
+
+A person looks at a failure anyway. Nobody looks again at a pass or at a test that
+was left out, so `nightly` reviews every judgment by default, and the reviewer
+answers one question above all: would it come to the same result from the same
+captures? Where it would not, the answer becomes `manual_review` in the judgment
+itself, so that no report shows a pass that somebody doubts.
 
 ## The provenance chain
 
@@ -132,7 +184,7 @@ next stage re-checks the stamp.
 
 | Boundary | Stamp | Refusal |
 | -------- | ----- | ------- |
-| test → spec document → `judge` | `checkId` and `test` in the comment line of each block: which test it is for, and the hash of that test | `judge` refuses a document with a missing, extra, or outdated block, and names each |
+| test → spec documents → `judge` | `checkId` and `test` in the comment line of each block: which test it is for, and the hash of that test | `judge` refuses documents with a missing, extra, doubled, or outdated block, and names each |
 | `judge` → `review` | `<!-- specHash: … -->` on the first line of `{slug}-qa-judge-plan.md` | `review` refuses when that hash and the judgment's `specHash` disagree |
 
 Both refusals are usage errors — exit code 2 — and both name the command to
@@ -142,7 +194,7 @@ over identical specs produces an identical hash.
 
 For `review`, staleness that cannot be established is not treated as stale: an
 artifact written before the stamp existed is unverifiable rather than mismatched,
-and the run proceeds. `judge` is stricter. Without a spec document, or with a
+and the run proceeds. `judge` is stricter. Without spec documents, or with a
 test that has no block, it refuses.
 
 Without these stamps, `judge` would happily judge last week's sentences after the
@@ -154,8 +206,9 @@ which is the worst property a QA tool can have.
 
 `{slug}-qa-runs.jsonl` is append-only and hash-chained: each entry's `hash`
 covers the previous entry's `hash`, starting from `sha256:genesis`. Every entry
-carries `runId`, `at`, `kind`, `prevHash`, and `hash`. The kinds written today
-are `judge-start`, `judge-retry`, `judge`, `deploy`, `slack`, and `ack`.
+carries `at`, `kind`, `prevHash`, and `hash`, and the `runId` it is about. The
+kinds written today are `judge-start`, `judge-situation`, `judge-retry`, `judge`,
+`judge-kept`, `review-start`, `review`, `deploy`, `slack`, `issue`, and `ack`.
 
 The chain makes verdict history tamper-evident. A re-run cannot silently
 overwrite last night's `fail`, and a report can cite a `runId` instead of
@@ -182,7 +235,7 @@ Two properties of a real deployment break spec replay:
   against staging it asserts a fixture that is not there, so it fails on a
   correct page. `abstract-ai` converts it into intent — a numeric score with its
   unit and a readable label — which is what the original test was actually
-  protecting.
+  protecting, and the judge asks whether a user gets that.
 - **Live data is non-deterministic.** Counts, dates, copy, routing, and latency
   all move between runs. Equality assertions over them produce failures that
   carry no information about the product.
@@ -264,6 +317,7 @@ capability values are in [the adapters reference](../reference/adapters.md).
 
 ## Related documents
 
+- [What live QA judges](./live-qa.md) — the question the judge answers, and the principles behind it
 - [How a verdict is decided](./how-verdicts-are-decided.md) — the floors applied to the judge's answer
 - [The CLI reference](../reference/cli.md) — every command and flag
 - [The artifacts reference](../reference/artifacts.md) — every file a run writes

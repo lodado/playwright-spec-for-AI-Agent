@@ -134,8 +134,8 @@ npx playwright-spec-for-ai-agent judge --page=dashboard \
   --env-file=.env.browserbase
 ```
 
-The session is allocated before account-state detection, and both detection and
-judgment use that same CDP context. The saved success URL/selector is checked
+The session is allocated before the account is read, and every AI session of the
+run uses that same CDP context. The saved success URL/selector is checked
 before spending a model call. Expiration or a redirect back to login stops the
 run. The normal spec, plan, verdict, review, report and handoff contracts remain.
 `nightly` accepts the same provider/profile/timeout flags.

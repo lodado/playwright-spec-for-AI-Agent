@@ -51,8 +51,12 @@ Shared modules under `scripts/` back those stages: `hermes-qa-project-config.mjs
 (config discovery and defaults), `page-qa-paths.mjs` (`artifactPaths` — the only
 place artifact filenames are spelled), `errors.mjs` (error classes and exit
 codes), `ai-agent-adapter.mjs` (backend selection), `judge-verdict.mjs`,
-`judge-plan.mjs` (judge plan and auth-mode decisions), `judgment.mjs`
-(judgment building, rendering and the retry loop), `node-io.mjs` (the one
+`judge-plan.mjs` (judge plan and auth-mode decisions), `judge-situation.mjs`
+(which tests fit the live account, and why the others are left out),
+`judge-rules.mjs` (the sentences a live page is judged by, for every prompt that
+judges one), `judgment.mjs` (judgment building, rendering and the retry loop),
+`review-parts.mjs` (how a review is divided when its captures do not fit into one prompt),
+`situation-report.mjs` (what every report says about the account), `node-io.mjs` (the one
 `node:fs` / `process.env` port the shells pass to the core modules),
 `agent-output.mjs`, and `qa-evidence.mjs`.
 
@@ -64,7 +68,7 @@ on it. A verdict failure and an infrastructure failure must never share a code.
 | Code | Meaning |
 | --- | --- |
 | 0 | judged green, or nothing to judge |
-| 1 | verdict failure — the product under test was judged `fail` |
+| 1 | verdict failure — the product under test was judged `fail`, or the review does not stand behind the verdict |
 | 2 | usage — wrong flags, missing `--page`, unusable config |
 | 3 | environment — agent CLI, model, credentials, or staging missing |
 | 4 | agent output — the adapter ran but returned something unusable |

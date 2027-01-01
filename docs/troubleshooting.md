@@ -27,8 +27,12 @@ spent. Add `--json` for machine-readable output.
 | What you see                                                    | Go to                                                                       |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `review` or `slack` refuses to run                                | [The run is quarantined](#the-run-is-quarantined)                            |
-| `judge input is stale` / `review input is stale`                  | [A stage refuses its input as stale](#a-stage-refuses-its-input-as-stale)    |
-| Every check is `skip` and the agent says it saw a login page      | [Every route redirects to login](#every-route-redirects-to-login)            |
+| `do not match the tests` / `review input is stale`                | [A stage refuses its input as stale](#a-stage-refuses-its-input-as-stale)    |
+| `The target page could not be read, so no test was judged`        | [Every route redirects to login](#every-route-redirects-to-login)            |
+| A test you expected is missing from the judgment                  | [A test was not judged](#a-test-was-not-judged)                              |
+| `nothing, no test fits this account`                              | [No test fits the account](#no-test-fits-the-account)                        |
+| `nothing, every test that fits this account was skipped`          | [Every route redirects to login](#every-route-redirects-to-login)            |
+| The judge said `pass`, the run is `manual_review`                 | [The review took a pass back](#the-review-took-a-pass-back)                  |
 | `did not return valid JSON`                                       | [The agent output cannot be used](#the-agent-output-cannot-be-used)          |
 | `Malformed artifact` / `written by a newer version`               | [An artifact is malformed](#an-artifact-is-malformed-or-from-a-newer-version)|
 | `chain broken at entry N`                                         | [The run ledger chain is broken](#the-run-ledger-chain-is-broken)            |
@@ -79,17 +83,21 @@ and exits `3`.
 
 ### A stage refuses its input as stale
 
-Between the spec document and `judge` (exit 2):
+Between the spec documents and `judge` (exit 2):
 
 ```
-The spec document e2e/pricing/pricing.qa-spec.md does not match the tests:
+The spec documents in e2e/pricing/pricing.qa-spec do not match the tests:
   - "shows the monthly price" (changed since its block was written)
   - "shows the yearly discount" (has no block)
+  - free.md (its `Read when` line was written for other tests than it holds now)
 ```
 
 Run `spec-doc --page=<slug>`, review the change, and judge again. When it stops
-at a block you edited, see
-[what an update does](./reference/cli.md#spec-doc).
+at a block you edited, or at a document that changed while it ran, see
+[what an update does](./reference/cli.md#spec-doc). The last line of the example
+appears after tests were added to or taken out of a document: the line that
+decides who reads it has to be about the tests that are in it now. `spec-doc`
+writes it again, and a line you wrote yourself is used as it is.
 
 Between `judge` and `review` (exit 2):
 
@@ -111,18 +119,36 @@ from there.
 
 ### Every route redirects to login
 
-The symptom is a judgment where every check is `skip` or `fail` and the agent
-says it landed on the login page. The run-level cause comes out
-`ENVIRONMENT_DEFECT`, which quarantines the run and exits `3`:
+The first session of a run finds a login form, a refusal, a server error, or endless
+loading where the page should be. It tries a fresh browser twice more, then the run
+ends with exit `3` before any test is judged:
 
 ```
-Hermes dashboard QA judgment (browse): manual_review [ENVIRONMENT_DEFECT] — 0/12 planned checks addressed (run run-1a2b3c4d)
+The target page could not be read, so no test was judged. The agent saw: a sign-in form
+
+Open the page with the QA account. A session that expired needs a new login; an error there can also be the product's.
+```
+
+A page whose documents all say `Read when: always` has no such session. There the
+symptom is a judgment where every check is `skip`, with the cause
+`ENVIRONMENT_DEFECT`, which quarantines the run and exits `3` too:
+
+```
+Hermes dashboard QA judgment (browse): manual_review [ENVIRONMENT_DEFECT] — 12/12 planned checks addressed (run run-1a2b3c4d)
 Environment defect: the product was never really tested. Not reporting this as a product failure.
 ```
 
-**What it means.** The agent browsed staging as an anonymous visitor. The
-harness refuses to report that as a product failure, so `review` and `slack`
-will not treat it as a verdict on the app.
+**What it means.** The agent browsed staging as an anonymous visitor, or staging
+is broken. The harness refuses to report that as a product failure, so `review`
+and `slack` will not treat it as a verdict on the app. A 404 is something else: the
+page is gone, so its tests are judged, and they fail.
+
+When the message goes on with `The run writes nothing and stays on the site while
+it reads the account. It stopped: …`, the page may need one of the requests it
+names, such as a login on another origin or a `POST` that loads the data. Allow
+the origin with [`allowedOrigins`](./reference/configuration.md#allowedorigins).
+For a `POST`, choose the tests with `judge --state=<scenario>`, which skips that
+session.
 
 **What to do.** Pick the path the target app allows:
 
@@ -145,6 +171,97 @@ Full setup for all three is in
 
 **Confirm.** Re-run `judge`. The run-level cause is no longer
 `ENVIRONMENT_DEFECT` and the marker file is gone.
+
+### A test was not judged
+
+```
+Account: current plan: Basic, subscription: active, nothing cancelled
+Judging 3 of 12 tests, from basic
+```
+
+The report names the documents that were passed over:
+
+```
+- Account: current plan: Basic, subscription: active, nothing cancelled
+- Judged: basic.md (3 of 3 tests)
+- Not judged: free.md (4 tests, no verdict on record), cancelled.md (5 tests, last judged 2026-11-20)
+```
+
+**What it means.** The run read what the account is, and judged the tests for it.
+A test is left out only when something a capture shows contradicts the
+`Read when` line of its document or its own `Given`. `show` prints that fact next
+to every test it left out, and the judgment keeps it in `situation.leftOut`.
+
+**What to do.** Decide whether the account was read wrongly, the document says the
+wrong thing, or the test simply belongs to another account.
+
+1. **The account was read wrongly,** because the page under test says little about
+   it. Point [`accountPath`](./reference/configuration.md#accountpath) at a page
+   that shows the plan, such as the billing settings.
+2. **The document is too narrow.** Correct its `Read when` line, or the `Given` of
+   the test, and judge again. Your wording stays when `spec-doc` updates the
+   document.
+3. **The test belongs to another account.** Nothing is wrong. To get a verdict on
+   it, run with an account in that situation. `no verdict on record` tells you
+   which documents no run has judged yet.
+
+To judge the tests of one state whatever the account is, run
+`judge --page=<slug> --state=<scenario>`. It takes the ids from `@qa-scenario`.
+
+**Confirm.** The line `Judging N of M tests` names the document.
+
+### No test fits the account
+
+```
+Judging 0 of 12 tests
+Hermes pricing QA judgment (browse): manual_review [SPEC_GAP] — 0/0 planned checks addressed (run run-1a2b3c4d)
+```
+
+**What it means.** Every document describes a situation this account is not in.
+The run ends as `manual_review`, because a page on which nothing was judged has
+not passed.
+
+**What to do.** Use a QA account that one of the documents is for, or write tests
+for the situation this one is in. If the account does fit a document, go through
+[A test was not judged](#a-test-was-not-judged).
+
+**Confirm.** `Judged:` in the report names at least one document.
+
+### The review took a pass back
+
+```
+Judge review: flagged — the run is manual_review now, the judge said pass
+  - took back the pass of shows the remaining credits: the capture shows "Credit" without a number
+```
+
+**What it means.** The reviewer reads every `pass`, and every test that was called
+not applicable, against the captures of the run. It doubted this one, so the check
+is `manual_review` now and the run exits `1`. The check keeps both sides:
+`The review doubts this pass: … The judge wrote: …`.
+
+`- should not have left out <test>` instead means that the fact which ruled the test
+out does not do so. The reason is in the raw answer of the review
+(`<page>-hermes-judge-review-raw-output.txt`), because it may quote the account's
+page. Go on as in [A test was not judged](#a-test-was-not-judged).
+
+**What to do.** Open the page with the QA account and look at that one check. When
+the judge was right, run `judge` again or
+[acknowledge](./reference/cli.md#ack) the check. When the same check comes back,
+its sentences leave room for both readings: make the `Then` in the spec document
+say which content a user has to get.
+
+`! 2 answers got no second look: …` means that the reviewer said nothing about
+those checks, or that a capture they cite could not be read. Their results stand, and
+the next `nightly` judges the page again even if the build has not changed.
+
+`! Too long for one prompt, so the reviewer got only what surrounds the quotes: …`
+names captures that were cut. The answers that rest on them did get their second look.
+It is a remark about a very long page, and nothing has to be done.
+
+`- outvoted: …` appears with `--samples=`: a reviewer objected, and most of the others
+did not. The run is `manual_review` all the same.
+
+**Confirm.** The review prints `Judge review: approved`.
 
 ### The agent output cannot be used
 
