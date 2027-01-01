@@ -237,9 +237,11 @@ can capture depends on how that context came to exist.
 | Video (`QA_RECORD_VIDEO`)                 | yes             | no               | no                    |
 | Origin pinning / read-only mutation guard | yes             | live guards only | no                    |
 
-- **The recordings hold no login.** The HAR lists the requests without cookies,
-  headers, bodies, or queries, and the trace holds pictures only. Files that 9.0.0 or an
-  earlier version wrote [can hold it](./ci.md#artifacts-of-900-and-earlier).
+- **The recordings leave the login out.** The HAR lists the requests without cookies,
+  headers, bodies, or queries, and the trace holds pictures only. See
+  [what the evidence leaves out](../reference/artifacts.md#what-the-evidence-leaves-out).
+  Files that 9.0.0 or an earlier version wrote
+  [can hold the login](./ci.md#artifacts-of-900-and-earlier).
 - **HAR is a launch-time option.** An attached context already exists, so it
   cannot be recorded. The run does not pretend otherwise: it records a
   `capture-unavailable` violation reading `HAR is not recorded for an attached

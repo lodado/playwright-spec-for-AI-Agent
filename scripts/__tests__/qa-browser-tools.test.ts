@@ -101,6 +101,56 @@ it('retains per-check evidence after a transient dialog disappears', async () =>
   expect(result.status).toBe('pass');
 }));
 
+it('to be: a capture of what the page shows, without what password fields hold and what links hand over', async () => withTools(async ({ page, call }) => {
+  await page.setContent(`
+    <label>Key <input type="password" value="hunter two"></label>
+    <label>Hinted <input type="password" placeholder="Paste it" value="hunter: 2"></label>
+    <label>Key: live <input type="password" value="12345"></label>
+    <label>Owner <input value="Ada"></label>
+    <p>hunter two</p>
+    <nav>
+      <a href="/plans">Plans</a> <a href="#pricing">Pricing</a> <a href="#/settings">Settings</a>
+      <a href="/help?jwt=abc">Help</a> <a href="/app#access_token=abc">App</a> <a href="https://ada:abc@shop.test/cart?id=1#abc=1">Cart</a>
+    </nav>`);
+  const { evidenceRefs } = await (await call({ action: 'capture', checkId: 'chk_read', url: page.url() })).json();
+  expect(readFileSync(evidenceRefs.find((file: string) => file.endsWith('.yaml')), 'utf8').split('\n')).toEqual([
+    '- text: Key',
+    '- textbox "Key": [redacted]',
+    '- text: Hinted',
+    '- textbox "Hinted":',
+    '  - /placeholder: Paste it',
+    '  - text: [redacted]',
+    '- text: "Key: live"',
+    `- 'textbox "Key: live"': [redacted]`,
+    '- text: Owner',
+    '- textbox "Owner": Ada',
+    '- paragraph: hunter two',
+    '- navigation:',
+    '  - link "Plans":',
+    '    - /url: /plans',
+    '  - link "Pricing":',
+    '    - /url: "#pricing"',
+    '  - link "Settings":',
+    '    - /url: "#/settings"',
+    '  - link "Help":',
+    '    - /url: /help?[redacted]',
+    '  - link "App":',
+    '    - /url: /app#[redacted]',
+    '  - link "Cart":',
+    '    - /url: https://shop.test/cart?[redacted]#[redacted]',
+  ]);
+}));
+
+it('to be: checkpoints and receipts that name their page without its query and fragment', async () => withTools(async ({ page, session, call }) => {
+  await page.goto(`${origin}/settings?sid=abc#access_token=abc`);
+  const target = { checkId: 'chk_upload', url: page.url() };
+  const checkpoint = await (await call({ action: 'capture', ...target })).json();
+  const receipt = await (await call({ action: 'upload', fixture: 'upload', ...target })).json();
+  expect([checkpoint.url, receipt.url]).toEqual([`${origin}/settings`, `${origin}/settings`]);
+  expect(session.evidence).toMatchObject({ checkpoints: [checkpoint], uploads: [receipt] });
+  expect(JSON.parse(readFileSync(receipt.receiptPath, 'utf8')).url).toBe(`${origin}/settings`);
+}));
+
 it('uploads only declared bytes on the target page and does not duplicate a retry', async () => withTools(async ({ page, session, call }) => {
   const request = { action: 'upload', checkId: 'chk_upload', fixture: 'upload', url: page.url() };
   const first = await (await call(request)).json();

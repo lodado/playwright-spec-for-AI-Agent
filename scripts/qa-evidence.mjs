@@ -89,6 +89,47 @@ function describe(error) {
   return error?.message ?? String(error);
 }
 
+const REDACTED = "[redacted]";
+
+/** A text as an ARIA snapshot shows it. */
+const asShown = text => text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim();
+
+/** The address of a link without what it hands over. A token inside a path looks like any other path, and stays. */
+const withoutParameters = address => address
+  .replace(/^([a-z][\w+.-]*:)?\/\/[^/?#]*@/i, "$1//")
+  .replace(/\?[^#]+/, `?${REDACTED}`)
+  .replace(/#.*=.*/s, `#${REDACTED}`);
+
+/**
+ * An ARIA snapshot without what signs in. It tells what a password field holds, where
+ * the screen shows dots, and the whole address of every link, which can carry a token.
+ *
+ * @param {string} snapshot
+ * @param {string[]} passwords what the password fields of the page hold
+ */
+function withoutLogin(snapshot, passwords) {
+  const endings = passwords.map(asShown).filter(Boolean).flatMap(value => [`: ${value}`, `: ${JSON.stringify(value)}`]);
+  const hideValue = line => {
+    const ending = endings.find(end => line.endsWith(end));
+    return ending ? `${line.slice(0, -ending.length)}: ${REDACTED}` : line;
+  };
+  return snapshot
+    // A field that also has a hint shows its value in a line of its own, below it.
+    .replace(/^( *)- ['"]?(?:textbox|searchbox|combobox)\b.*(?:\n\1 .*)*/gm, field => field.split("\n").map(hideValue).join("\n"))
+    .replace(/^( *- \/url: )("?)([^\n]*)\2$/gm, (_line, key, quote, address) => `${key}${quote}${withoutParameters(address)}${quote}`);
+}
+
+/** What a page shows. A page can change while it is read, so its password fields are read on both sides. */
+async function readAriaSnapshot(page) {
+  const readPasswords = () => page.locator("input[type=password]").evaluateAll(fields => fields.map(field => field.value));
+  const before = await readPasswords();
+  const snapshot = await page.locator("body").ariaSnapshot();
+  return withoutLogin(snapshot, [...before, ...(await readPasswords())]);
+}
+
+/** A page of a HAR. Its title can name the person who is signed in. */
+const withoutTitle = ({ startedDateTime, id, pageTimings }) => ({ startedDateTime, id, title: "", pageTimings });
+
 /**
  * The requests of a Playwright HAR without what signs them in. Evidence is uploaded
  * and passed on, and a HAR has the cookies, keys, forms and answers of a signed-in
@@ -129,7 +170,7 @@ export function listRequests({ log: { version, creator, browser, pages, entries 
       _failureText: response._failureText,
     },
   }));
-  return { log: { version, creator, browser, pages, entries: requests } };
+  return { log: { version, creator, browser, pages: pages?.map(withoutTitle), entries: requests } };
 }
 
 /**
@@ -173,8 +214,7 @@ export async function captureSettledEvidence(
       });
     }
     try {
-      const snapshot = await page.locator("body").ariaSnapshot();
-      const { text, findings } = annotateSuspiciousAria(snapshot);
+      const { text, findings } = annotateSuspiciousAria(await readAriaSnapshot(page));
       writeFileSync(`${base}.yaml`, text);
       captured.ariaSnapshots.push(`${base}.yaml`);
       for (const detail of findings) {

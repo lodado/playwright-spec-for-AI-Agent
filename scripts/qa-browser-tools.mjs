@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { captureSettledEvidence } from "./qa-evidence.mjs";
 import { redactSensitiveText } from "./agent-output.mjs";
+import { reportableUrl } from "./judge-verdict.mjs";
 
 /**
  * Checkpoint tools need a CLI that can reach this server: Hermes via its
@@ -44,10 +45,11 @@ export async function startQaBrowserTools({ session, plannedChecks, documents = 
   }
 
   async function capture(page, checkId) {
-    if (!evidenceDir) return { checkId, url: page.url(), evidenceRefs: [] };
+    const url = reportableUrl(page.url());
+    if (!evidenceDir) return { checkId, url, evidenceRefs: [] };
     const captured = await captureSettledEvidence({ pages: () => [page] }, evidenceDir, `${label}-checkpoint-${evidence.checkpoints.length + 1}`);
     for (const key of ["screenshots", "ariaSnapshots", "violations"]) evidence[key].push(...captured[key]);
-    const checkpoint = { checkId, url: page.url(), evidenceRefs: [...captured.screenshots, ...captured.ariaSnapshots] };
+    const checkpoint = { checkId, url, evidenceRefs: [...captured.screenshots, ...captured.ariaSnapshots] };
     evidence.checkpoints.push(checkpoint);
     ownEvidence.checkpoints.push(checkpoint);
     if (!checkpoint.evidenceRefs.length) throw new Error("No checkpoint artifacts could be captured.");
@@ -84,7 +86,7 @@ export async function startQaBrowserTools({ session, plannedChecks, documents = 
       receipts.set(key, { checkId: input.checkId, error: "Upload outcome is unknown; automatic retry is blocked." });
       await inputElement.setInputFiles({ name: file.filename, mimeType: ({ ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".txt": "text/plain", ".csv": "text/csv" })[extname(file.filename).toLowerCase()] ?? "application/octet-stream", buffer: file.buffer }, { timeout: 10000 });
       const receipt = { receiptId: `upload_${evidence.uploads.length + 1}`, checkId: input.checkId, fixture: input.fixture,
-        path, filename: file.filename, size: file.size, sha256: file.sha256, url: input.url,
+        path, filename: file.filename, size: file.size, sha256: file.sha256, url: reportableUrl(input.url),
         note: "Declared bytes attached to the file input. Application completion still requires UI evidence." };
       if (evidenceDir) {
         receipt.receiptPath = join(evidenceDir, `${label}-${receipt.receiptId}.json`);

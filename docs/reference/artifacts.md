@@ -216,18 +216,12 @@ ladder is in
 
 | Field           | Type            | Null when                                                        |
 | --------------- | --------------- | ------------------------------------------------------------------ |
-| `tracePath`     | string｜null    | Tracing failed to start, or failed to stop.                        |
+| `tracePath`     | string｜null    | Tracing failed to start or to stop, or its pictures could not be saved. |
 | `harPath`       | string｜null    | The browser was attached rather than launched, or left no record that can be read. |
 | `videoPath`     | string｜null    | `QA_RECORD_VIDEO` is unset, or the browser was attached.           |
 | `screenshots`   | string[]        | —                                                                  |
 | `ariaSnapshots` | string[]        | —                                                                  |
 | `violations`    | object[]        | —                                                                  |
-
-These files get uploaded and passed on, so nobody can sign in with them. The HAR is a
-list of the requests: time, method, address without its query, status, and size. It has
-no cookies, headers, or bodies. The trace is a film strip of the session, without the
-page sources and requests that Playwright can record as well. Both still show what the
-account shows, as the screenshots and snapshots do.
 
 Each test is judged in an AI session and a browser of its own. The lists above
 then hold the captures of every session. `tracePath`, `harPath`, and `videoPath`
@@ -264,6 +258,23 @@ limits](../how-to/browserbase.md#evidence-and-safety-limits).
 
 An adapter that drives its own browser (`auth: "self-prelogin"`) leaves
 `evidence/` empty: there is no runner-owned context to record.
+
+### What the evidence leaves out
+
+These files get uploaded and passed on, so the runner leaves out what signs in:
+
+| File             | What is in it                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| HAR              | A list of the requests: time, method, address without its query, status, and size. No cookies, headers, or bodies. |
+| trace            | Pictures of the session with their times. `npx playwright show-trace <file>` shows them as a film strip. Console messages, calls, and requests are left out. |
+| ARIA snapshot    | The page as text. `[redacted]` stands for the content of a password field, for the query of a link, and for a fragment with a value (`#access_token=…`). |
+| checkpoint, upload receipt | The address of the page without its query and fragment.                                          |
+
+Three things stay, so protect the files like the account itself:
+
+- What the page shows, in pictures and in text. A key that the page displays is there too.
+- A token that is part of a path, such as `/invite/<token>`. It looks like any other path.
+- What an AI quotes in its raw output. Codex prints every command there, with its answer.
 
 ### Intermediate checkpoints and uploads
 

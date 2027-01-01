@@ -368,11 +368,13 @@ Other tools are summarised briefly from their stated purpose — check their own
   the agent's prose alone is insufficient. This checks provenance, not whether
   the evidence proves the claim; see [the verdict rules](docs/explanation/how-verdicts-are-decided.md#per-check-floors).
   Capture availability varies by provider and session path.
-- **Nobody can sign in with the evidence.** The HAR lists the requests without cookies,
-  headers, bodies, or queries, and the trace holds pictures only. Files that 9.0.0 or an
-  earlier version wrote can hold the login:
-  [what to do with them](docs/how-to/ci.md#artifacts-of-900-and-earlier). What the
-  account shows is still in screenshots and traces, so protect them as private artifacts.
+- **The runner leaves what signs in out of its evidence.** The HAR lists the requests
+  without cookies, headers, bodies, or queries, the trace holds pictures only, and an
+  ARIA snapshot shows neither the content of a password field nor the query of a link.
+  What the page itself shows stays, so protect the files as private artifacts:
+  [what is left out, and what is not](docs/reference/artifacts.md#what-the-evidence-leaves-out).
+  Files that 9.0.0 or an earlier version wrote can hold the login:
+  [what to do with them](docs/how-to/ci.md#artifacts-of-900-and-earlier).
 
 Full detail, and what each session path gives up:
 [docs/how-to/authentication.md](docs/how-to/authentication.md).

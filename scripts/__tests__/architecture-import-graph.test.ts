@@ -35,7 +35,7 @@ const CONFIG_FILES = ["hermes-qa-project-config.mjs", "staging-qa-config.mjs"].m
 const NODE_IO_BUILTINS = new Set(["fs", "child_process", "net", "http", "https", "os"]);
 const CORE_BUILTINS = new Set(["crypto", "path", "url"]);
 // Builtins P10 assigns to no layer. Listed so a new one is a visible decision, not a silent skip.
-const KNOWN_UNCLASSIFIED_BUILTINS = ["module", "process", "readline", "timers", "util"];
+const KNOWN_UNCLASSIFIED_BUILTINS = ["module", "process", "readline", "timers", "util", "zlib"];
 
 function sourceFiles(): string[] {
   return [
@@ -272,7 +272,7 @@ describe("import graph as bin and scripts judged by the compiled Trust.allowed",
     expect(graph.unresolved).toStrictEqual([]);
   });
 
-  it("to be the builtins outside P10's layer map exactly the known five, with no opaque dynamic import in a Core module", () => {
+  it("to be the builtins outside P10's layer map exactly the known six, with no opaque dynamic import in a Core module", () => {
     expect(graph.unclassifiedBuiltins).toStrictEqual(KNOWN_UNCLASSIFIED_BUILTINS);
     const opaqueInCore = graph.opaqueDynamic.filter((entry) => CORE_FILES.includes(entry.split(" ")[0]));
     expect(opaqueInCore).toStrictEqual([]);

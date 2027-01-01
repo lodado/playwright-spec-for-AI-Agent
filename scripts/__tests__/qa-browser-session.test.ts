@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -69,11 +70,18 @@ function fakePage({ aria = "- button \"Save\"", screenshotError, videoPath, url 
       if (screenshotError) throw screenshotError;
       writeFileSync(path, "png");
     },
-    locator: () => ({ async ariaSnapshot() { return aria; } }),
+    locator: () => ({ async ariaSnapshot() { return aria; }, async evaluateAll() { return []; } }),
     video: () =>
       videoPath ? { async path() { return videoPath; } } : null,
   };
 }
+
+/** A trace without a picture: a zip with the one line `{"version":8,"type":"context-options"}` in its `trace.trace`. */
+const TRACE = Buffer.from(
+  "UEsDBAoAAAAAADEPIl6w2A9YJwAAACcAAAALAAAAdHJhY2UudHJhY2V7InZlcnNpb24iOjgsInR5cGUiOiJjb250ZXh0LW9wdGlvbnMifQpQSwECHgMKAAAAAAAxDyJesNgP" +
+  "WCcAAAAnAAAACwAAAAAAAAABAAAApIEAAAAAdHJhY2UudHJhY2VQSwUGAAAAAAEAAQA5AAAAUAAAAAAA",
+  "base64",
+);
 
 function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
   const calls: {
@@ -88,9 +96,10 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
     routeError?: Error;
     /** What the browser writes of its requests when it closes, or null for a browser that died before. */
     har: string | null;
+    trace: Buffer;
     openTab?: (page: ReturnType<typeof fakePage>) => void;
     openedTabs: Array<ReturnType<typeof fakePage>>;
-  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [], har: '{"log":{"entries":[]}}' };
+  } = { tracingStopped: [], closed: 0, disconnected: 0, cookiesAdded: [], openedTabs: [], har: '{"log":{"entries":[]}}', trace: TRACE };
   const context = {
     pages: () => [...pages, ...calls.openedTabs].filter(page => !page.isClosed()),
     on(event: string, listener: (page: ReturnType<typeof fakePage>) => void) {
@@ -104,7 +113,7 @@ function fakeChromium(...pages: Array<ReturnType<typeof fakePage>>) {
       async start() {},
       async stop({ path }: { path: string }) {
         calls.tracingStopped.push(path);
-        writeFileSync(path, "trace");
+        writeFileSync(path, calls.trace);
       },
     },
     async route(_pattern: string, handler: (route: any) => Promise<void>) {
@@ -494,7 +503,7 @@ describe("runner-owned evidence", () => {
     expect(existsSync(profileDir)).toBe(false);
   });
 
-  describe("the raw recordings, which hold signed-in pages and requests until they are saved", () => {
+  describe("the raw recordings, which hold signed-in pages and their requests", () => {
     async function launchWithTrace() {
       const root = makeRoot();
       ensurePrivateProfileDir(root);
@@ -510,7 +519,33 @@ describe("runner-owned evidence", () => {
       expect(dirname(calls.launchOptions.recordHar.path)).toBe(tracesDir);
       expect(statSync(tracesDir).mode & 0o077).toBe(0);
       await session.close();
+      expect(calls.tracingStopped.map(dirname)).toEqual([tracesDir]);
       expect(existsSync(tracesDir)).toBe(false);
+    });
+
+    it("are kept apart from the evidence of the operator's browser too, and removed on close", async () => {
+      const evidenceDir = join(makeRoot(), "evidence");
+      const { calls, chromium } = fakeChromium(fakePage({}));
+      const session = await connectExistingBrowser({ cdpUrl: "http://127.0.0.1:9222", chromiumFactory: chromium, evidenceDir });
+
+      const { tracePath } = await session.close();
+
+      const [rawTrace] = calls.tracingStopped;
+      expect(rawTrace.startsWith(evidenceDir)).toBe(false);
+      expect(existsSync(dirname(rawTrace))).toBe(false);
+      expect(tracePath).toBe(join(evidenceDir, "session-trace.zip"));
+      expect(existsSync(tracePath!)).toBe(true);
+    });
+
+    it("leave no trace in the evidence when its pictures cannot be told from the rest, and that is on record", async () => {
+      const { session, calls, evidenceDir } = await launchWithTrace();
+      calls.trace = Buffer.from("a format of a later Playwright, with a token");
+
+      const evidence = await session.close();
+
+      expect(evidence.tracePath).toBeNull();
+      expect(readdirSync(evidenceDir).filter(name => name.includes("trace"))).toEqual([]);
+      expect(evidence.violations).toEqual([{ kind: "capture-failed", detail: "tracing.stop: Playwright did not write a zip file." }]);
     });
 
     it("are removed with the process when that ends before the session", async () => {
@@ -546,7 +581,7 @@ describe("runner-owned evidence", () => {
     const evidence = await session.close();
 
     expect(evidence.tracePath).toBe(join(evidenceDir, "dashboard-run1-trace.zip"));
-    expect(calls.tracingStopped).toEqual([evidence.tracePath]);
+    expect(existsSync(evidence.tracePath!)).toBe(true);
     expect(evidence.harPath).toBe(join(evidenceDir, "dashboard-run1.har"));
     expect(existsSync(evidence.harPath!)).toBe(true);
     expect(evidence.videoPath).toBe(join(videosDir, "dashboard-run1.webm"));

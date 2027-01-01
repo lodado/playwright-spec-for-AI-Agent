@@ -29,13 +29,7 @@ import { join, resolve } from "node:path";
 import { EnvironmentError, UsageError } from "./errors.mjs";
 import { reportableUrl } from "./judge-verdict.mjs";
 import { captureSettledEvidence, listRequests } from "./qa-evidence.mjs";
-
-/**
- * What a trace holds: pictures of the whole session. With `snapshots`, Playwright
- * also saves every request with its cookies and its answer, and a trace is passed
- * on like the rest of the evidence.
- */
-const TRACE_OPTIONS = { screenshots: true, snapshots: false };
+import { keepPictures } from "./trace-pictures.mjs";
 
 export const SESSION_PROFILE_DIR = join(".private", "qa-browser-profile");
 
@@ -352,6 +346,35 @@ async function installRequestGuards(
   });
 }
 
+/**
+ * Films the session with a Playwright trace. That holds more than pictures, and a
+ * signed-in page can have its login in the rest, so it stays in the private folder.
+ *
+ * @returns {Promise<() => Promise<void>>} ends the film and puts it into the evidence
+ */
+async function startFilm(context, { evidence, evidenceDir, label, privateDir }) {
+  const giveUp = (step, error) => {
+    evidence.violations.push({ kind: "capture-failed", detail: `tracing.${step}: ${describe(error)}` });
+    evidence.tracePath = null;
+  };
+  try {
+    await context.tracing.start({ screenshots: true, snapshots: false });
+  } catch (error) {
+    giveUp("start", error);
+    return async () => {};
+  }
+  evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
+  return async () => {
+    const rawTrace = join(privateDir, "trace.zip");
+    try {
+      await context.tracing.stop({ path: rawTrace });
+      writeFileSync(evidence.tracePath, keepPictures(readFileSync(rawTrace)));
+    } catch (error) {
+      giveUp("stop", error);
+    }
+  };
+}
+
 function firstVideo(context) {
   try {
     for (const page of context.pages()) {
@@ -369,9 +392,10 @@ function firstVideo(context) {
  * Returns `{ cdpUrl, capture, close, evidence }`; keep it open for the whole
  * agent run. `close()` resolves to the evidence summary.
  *
- * `evidenceDir` turns on the runner-owned capture set: a Playwright trace, a
- * HAR that lists every request, and a settled screenshot + aria snapshot per
- * open page taken just before teardown. None of it can sign anybody in.
+ * `evidenceDir` turns on the runner-owned capture set: a film of the session as a
+ * Playwright trace, a HAR that lists every request, and a settled screenshot +
+ * aria snapshot per open page taken just before teardown. Evidence is passed on,
+ * so what signs in is left out of it.
  * `recordVideoDir` saves the session as webm, renamed from Playwright's random
  * filename to `<label>.webm` so the file maps back to the run that produced it.
  * `temporaryProfile` opens a browser that knows no login instead of the
@@ -404,17 +428,17 @@ export async function launchAuthenticatedBrowser({
   const profile = temporaryProfile
     ? createTemporaryFolder("qa-public-profile-")
     : { dir: assertPrivateProfileDir(root), remove: () => {} };
-  // Playwright's own folder for the raw trace outlives an interrupted run, and
-  // the trace shows signed-in pages.
-  const traces = evidenceDir ? createTemporaryFolder("qa-trace-") : null;
+  // What Playwright records holds the login. Its own folder for that outlives an
+  // interrupted run.
+  const recordings = evidenceDir ? createTemporaryFolder("qa-recording-") : null;
   const removeFolders = () => {
     profile.remove();
-    traces?.remove();
+    recordings?.remove();
   };
   try {
     return await launchIntoProfile(profile.dir, {
       recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
-      tracesDir: traces?.dir, removeFolders,
+      privateDir: recordings?.dir, removeFolders,
     });
   } catch (error) {
     removeFolders();
@@ -437,7 +461,7 @@ function createTemporaryFolder(prefix) {
 
 async function launchIntoProfile(profileDir, {
   recordVideoDir, evidenceDir, allowedOrigins, siteOrigins, blockMutations, label, chromiumFactory, sessionCookies,
-  tracesDir, removeFolders,
+  privateDir, removeFolders,
 }) {
   const chromium = await chromiumFactory();
   const port = await findFreePort();
@@ -452,13 +476,12 @@ async function launchIntoProfile(profileDir, {
     ariaSnapshots: [],
     violations: [],
   };
-  // What the browser writes of its requests holds the login. It goes where the raw
-  // trace goes, and the evidence gets a list of the requests.
-  const rawHar = evidenceDir ? join(tracesDir, "requests.har") : null;
+  // The evidence gets a list of the requests in its place.
+  const rawHar = evidenceDir ? join(privateDir, "requests.har") : null;
 
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
-    ...(tracesDir ? { tracesDir } : {}),
+    ...(privateDir ? { tracesDir: privateDir } : {}),
     // The CDP endpoint is loopback-only but UNAUTHENTICATED for as long as the
     // agent runs: any process running as this user can attach and drive the
     // authenticated session. Chromium and Playwright offer no authentication
@@ -487,17 +510,7 @@ async function launchIntoProfile(profileDir, {
     throw error;
   }
 
-  if (evidenceDir) {
-    try {
-      await context.tracing.start(TRACE_OPTIONS);
-      evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
-    } catch (error) {
-      evidence.violations.push({
-        kind: "capture-failed",
-        detail: `tracing.start: ${describe(error)}`,
-      });
-    }
-  }
+  const endFilm = evidenceDir ? await startFilm(context, { evidence, evidenceDir, label, privateDir }) : null;
 
   async function capture(captureLabel = "capture") {
     if (!evidenceDir) return { screenshots: [], ariaSnapshots: [], violations: [] };
@@ -517,17 +530,7 @@ async function launchIntoProfile(profileDir, {
     if (closed) return evidence;
     closed = true;
     await capture(`${label}-final`);
-    if (evidence.tracePath) {
-      try {
-        await context.tracing.stop({ path: evidence.tracePath });
-      } catch (error) {
-        evidence.violations.push({
-          kind: "capture-failed",
-          detail: `tracing.stop: ${describe(error)}`,
-        });
-        evidence.tracePath = null;
-      }
-    }
+    await endFilm?.();
     const video = recordVideoDir ? firstVideo(context) : null;
     try {
       await context.close();
@@ -583,8 +586,7 @@ async function launchIntoProfile(profileDir, {
  * every tab of that browser while the run is connected, because the agent can
  * switch between them.
  *
- * `signIn` gets the context of a browser that is not signed in yet, and only it
- * may put a login there: a trace keeps the arguments of every later call.
+ * `signIn` gets the context of a browser that is not signed in yet.
  */
 export async function connectExistingBrowser({
   cdpUrl,
@@ -652,16 +654,9 @@ export async function connectExistingBrowser({
     throw error;
   }
 
+  const recordings = evidenceDir ? createTemporaryFolder("qa-recording-") : null;
+  const endFilm = recordings ? await startFilm(context, { evidence, evidenceDir, label, privateDir: recordings.dir }) : null;
   if (evidenceDir) {
-    try {
-      await context.tracing.start(TRACE_OPTIONS);
-      evidence.tracePath = join(evidenceDir, `${label}-trace.zip`);
-    } catch (error) {
-      evidence.violations.push({
-        kind: "capture-failed",
-        detail: `tracing.start: ${describe(error)}`,
-      });
-    }
     evidence.violations.push({
       kind: "capture-unavailable",
       detail: "HAR is not recorded for an attached browser (launch-time option).",
@@ -686,17 +681,8 @@ export async function connectExistingBrowser({
     if (closed) return evidence;
     closed = true;
     await capture(`${label}-final`);
-    if (evidence.tracePath) {
-      try {
-        await context.tracing.stop({ path: evidence.tracePath });
-      } catch (error) {
-        evidence.violations.push({
-          kind: "capture-failed",
-          detail: `tracing.stop: ${describe(error)}`,
-        });
-        evidence.tracePath = null;
-      }
-    }
+    await endFilm?.();
+    recordings?.remove();
     const seen = evidence.violations.length;
     const failures = await leaveTabs(context, { operatorTabs, siteOrigins });
     // What a page sends while it is left is not the agent's doing.

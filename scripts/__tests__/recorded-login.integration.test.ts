@@ -20,6 +20,16 @@ const LOGIN = {
   answer: "in-the-answer",
   redirect: "in-the-redirect",
   storage: "in-the-local-storage",
+  pageQuery: "in-the-pages-address",
+  pageFragment: "in-the-pages-fragment",
+  title: "in-the-title",
+  failed: "in-a-failed-request",
+  logged: "in-a-logged-text",
+  loggedObject: "in-a-logged-object",
+  thrown: "in-a-thrown-error",
+  link: "in-a-link",
+  password: "in-a-password-field",
+  hintedPassword: "in-a-field-with-a-hint",
 };
 
 let site: Server;
@@ -40,27 +50,38 @@ async function serve(listener: RequestListener) {
   return server;
 }
 
-const signedInPage = () => `<!doctype html><title>Account</title><h1>Account</h1><iframe src="${elsewhere()}/advert"></iframe>
+const signedInPage = () => `<!doctype html><title>Account ${LOGIN.title}</title><h1>Account</h1><iframe src="${elsewhere()}/advert"></iframe>
+<a href="/help?jwt=${LOGIN.link}">Help</a>
+<label>API key <input type="password" value="${LOGIN.password}"></label>
+<label>Webhook key <input type="password" placeholder="Paste it here" value="${LOGIN.hintedPassword}"></label>
 <script>
   localStorage.setItem("token", "${LOGIN.storage}");
+  console.log("Restored ${LOGIN.logged}", { token: "${LOGIN.loggedObject}" });
+  queueMicrotask(() => { throw new Error("Bad key ${LOGIN.thrown}"); });
   fetch("/api/session?token=${LOGIN.query}", {
     method: "POST",
     headers: { authorization: "Bearer ${LOGIN.authorization}", "x-api-key": "${LOGIN.ownHeader}" },
     body: new URLSearchParams({ password: "${LOGIN.form}" }),
-  }).then(() => fetch("/go")).then(() => document.body.append("Signed in"));
+  }).catch(() => {})
+    .then(() => fetch("/missing?token=${LOGIN.failed}"))
+    .then(() => fetch("/go"))
+    .then(() => document.body.append("Signed in"));
 </script>`;
 
 beforeAll(async () => {
   otherSite = await serve((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end("<p>Elsewhere</p>"));
   site = await serve((request, response) => {
+    const { pathname } = new URL(request.url!, "http://site.test");
     if (!request.headers.cookie?.includes(LOGIN.cookie)) {
       response.writeHead(401).end();
-    } else if (request.url!.startsWith("/api/session")) {
+    } else if (pathname === "/api/session") {
       response.writeHead(200, { "content-type": "application/json", "set-cookie": `next=${LOGIN.newCookie}` }).end(JSON.stringify({ token: LOGIN.answer }));
-    } else if (request.url === "/go") {
+    } else if (pathname === "/go") {
       response.writeHead(302, { location: `/landed?code=${LOGIN.redirect}` }).end();
+    } else if (pathname === "/missing") {
+      response.writeHead(404).end();
     } else {
-      response.writeHead(200, { "content-type": "text/html" }).end(request.url === "/account" ? signedInPage() : "<p>Landed</p>");
+      response.writeHead(200, { "content-type": "text/html" }).end(pathname === "/account" ? signedInPage() : "<p>Landed</p>");
     }
   });
 });
@@ -99,14 +120,19 @@ const SESSIONS = {
   },
 };
 
-/** Opens the signed-in page, goes to another site in a new tab and then in the same one, and returns the evidence. */
-async function recordSession(kind: keyof typeof SESSIONS) {
+async function openAccount(kind: keyof typeof SESSIONS, guards: object = {}) {
   root = mkdtempSync(join(tmpdir(), "qa-recorded-"));
-  const session = await SESSIONS[kind]({ root, evidenceDir: join(root, "evidence"), label: "run" });
+  const session = await SESSIONS[kind]({ root, evidenceDir: join(root, "evidence"), label: "run", ...guards });
   const context: BrowserContext = session.context;
   const page = await context.newPage();
-  await page.goto(`${originOf(site)}/account`);
+  await page.goto(`${originOf(site)}/account?sid=${LOGIN.pageQuery}#access_token=${LOGIN.pageFragment}`);
   await page.getByText("Signed in").waitFor();
+  return { session, context, page };
+}
+
+/** Opens the signed-in page, goes to another site in a new tab and then in the same one, and returns the evidence. */
+async function recordSession(kind: keyof typeof SESSIONS) {
+  const { session, context, page } = await openAccount(kind);
   const [newTab] = await Promise.all([
     context.waitForEvent("page"),
     page.evaluate(address => { window.open(address); }, `${elsewhere()}/new-tab`),
@@ -117,23 +143,41 @@ async function recordSession(kind: keyof typeof SESSIONS) {
   return session.close();
 }
 
-/** A file as text; of a zip, what is in it. */
-function textOf(path: string) {
-  return path.endsWith(".zip")
-    ? execFileSync("unzip", ["-p", path], { encoding: "latin1", maxBuffer: 1 << 28 })
-    : readFileSync(path, "latin1");
-}
+/** What is in a zip, or in one file of it. */
+const unzip = (path: string, ...names: string[]) => execFileSync("unzip", ["-p", path, ...names], { maxBuffer: 1 << 28 });
+
+const textOf = (path: string) => (path.endsWith(".zip") ? unzip(path) : readFileSync(path)).toString("latin1");
 
 describe.skipIf(!existsSync(chromium.executablePath()))("the evidence of a signed-in session as files that others get to read", () => {
-  it.each(["launched", "attached"] as const)("to be without anything that signs in, from a browser that the runner %s", async kind => {
-    const { tracePath } = await recordSession(kind);
+  it.each([
+    ["launched", "nothing is stopped", {}],
+    ["launched", "every write is stopped", { blockMutations: true }],
+    ["attached", "nothing is stopped", {}],
+    ["attached", "every write is stopped", { blockMutations: true }],
+  ] as const)("to be without anything that signs in, from a browser that the runner %s and in which %s", async (kind, _what, guards) => {
+    const { session } = await openAccount(kind, guards);
+    const evidence = await session.close();
 
     const folder = join(root, "evidence");
     const files = readdirSync(folder).map(name => ({ name, text: textOf(join(folder, name)) }));
-    expect(files.map(({ name }) => join(folder, name))).toContain(tracePath);
-    const found = files.flatMap(({ name, text }) =>
+    expect(files.map(({ name }) => join(folder, name))).toEqual(
+      expect.arrayContaining([evidence.tracePath, ...evidence.screenshots, ...evidence.ariaSnapshots]));
+    const found = [...files, { name: "the judgment", text: JSON.stringify(evidence) }].flatMap(({ name, text }) =>
       Object.entries(LOGIN).filter(([, value]) => text.includes(value)).map(([where]) => `${where} in ${name}`));
     expect(found).toEqual([]);
+  });
+
+  it.each(["launched", "attached"] as const)("to be pictures of every page it was on, from a browser that the runner %s", async kind => {
+    const { session, page } = await openAccount(kind);
+    await page.goto(`${originOf(site)}/landed`);
+    const { tracePath } = await session.close();
+
+    const lines = unzip(tracePath, "trace.trace").toString().trim().split("\n").map(line => JSON.parse(line));
+    expect([...new Set(lines.map(({ type }) => type))]).toEqual(["context-options", "screencast-frame"]);
+    const pictures = lines.flatMap(({ sha1 }) => (sha1 ? [unzip(tracePath, `resources/${sha1}`)] : []));
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff]);
+    expect(pictures.filter(picture => !picture.subarray(0, 3).equals(jpeg))).toEqual([]);
+    expect(new Set(pictures.map(picture => picture.toString("base64"))).size).toBeGreaterThan(1); // oracle-ok: Chromium decides how often it takes one
   });
 
   it("to be a list of the requests that still shows what was asked, and with what outcome", async () => {
@@ -144,6 +188,7 @@ describe.skipIf(!existsSync(chromium.executablePath()))("the evidence of a signe
     expect(asked).toEqual(expect.arrayContaining([
       `GET ${originOf(site)}/account 200`,
       `POST ${originOf(site)}/api/session 200`,
+      `GET ${originOf(site)}/missing 404`,
       `GET ${originOf(site)}/go 302`,
       `GET ${originOf(site)}/landed 200`,
     ]));
