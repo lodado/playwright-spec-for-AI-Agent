@@ -38,15 +38,16 @@ failure costs a person a few minutes.
 
 ## Recorded scores
 
-Measured on 2027-01-01 and 2027-01-02. Wrong answers changed the rules twice, so each
-model has a row with the rules of that time.
+Measured on 2027-01-01 and 2027-01-02. Wrong answers changed the rules twice, so some
+rows are about the rules of an earlier time.
 
 | Model                       | Questions                       | Wrong    | Passed wrongly | Failed wrongly | Left out wrongly |
 | --------------------------- | ------------------------------- | -------- | -------------- | -------------- | ---------------- |
 | Claude Code, `sonnet`       | all 51, three rounds            | 0 of 153 | 0 of 84        | 0 of 42        | 0 of 75          |
 | The same, with older rules  | the 6 newest, five rounds       | 6 of 30  | 0 of 30        | not asked      | not asked        |
-| Codex, its default model    | all but the 6 newest, one round | 0 of 45  | 0 of 22        | 0 of 14        | 0 of 25          |
-| The same, with older rules  | the first 30, one round         | 2 of 30  | 0 of 14        | 2 of 8         | 0 of 22          |
+| Codex, its default model    | the 6 newest, three rounds      | 0 of 18  | 0 of 18        | not asked      | not asked        |
+| The same, with older rules  | the other 45, one round         | 0 of 45  | 0 of 22        | 0 of 14        | 0 of 25          |
+| The same, with the oldest   | the first 30, one round         | 2 of 30  | 0 of 14        | 2 of 8         | 0 of 22          |
 
 Both wrong answers of Codex took a layout for the promise that only the spec document
 mentions. The rules did not say then that such a form is no promise. They do now
@@ -56,8 +57,7 @@ nothing about that rule any more; the 14 do.
 
 All six wrong answers of Claude Code skipped a test. The thing it is about was missing,
 and nothing on the page said whether the account has it. A defect looks the same, so
-such a test now goes to a person. The 6 newest screens are about exactly this, and
-Codex has not been asked them yet.
+such a test now goes to a person. The 6 newest screens are about exactly this.
 
 ### Scores of the earlier questions
 
