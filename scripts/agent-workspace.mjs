@@ -183,7 +183,8 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
         throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT, lasting: true });
       }
       const problem = agentBrowserProblem(installed.stdout);
-      if (problem) throw new EnvironmentError(problem.message, { hint: problem.hint, lasting: true });
+      // One that was stopped, or too slow, may tell its version next time.
+      if (problem) throw new EnvironmentError(problem.message, { hint: problem.hint, lasting: installed.status === 0 });
 
       allowActions(["launch", ...PAGE_ACTIONS]);
       const { status, error, stderr, stdout } = await run("agent-browser", ["get", "url"], {

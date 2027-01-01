@@ -303,6 +303,9 @@ function withoutPrompt(printed, prompt) {
   return (repeated && printed.split(repeated).at(-1).trim()) || printed;
 }
 
+/** How a shell ends when it may not run a program, and when it does not find one. Only a person can change that. */
+const CANNOT_START = [126, 127];
+
 const REASON_CHARS = 1000;
 
 /** The end of what a failed CLI said: the reason comes last. */
@@ -380,7 +383,8 @@ export function finalizeAgentRun(
   if (result.status !== 0) {
     const said = withoutPrompt(stderr || stdout || "no output", prompt);
     throw new EnvironmentError(
-      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(said, secrets))}${where}`
+      `${adapterLabel} failed (exit ${result.status}): ${lastLines(redactSensitiveText(said, secrets))}${where}`,
+      { lasting: CANNOT_START.includes(result.status) }
     );
   }
 

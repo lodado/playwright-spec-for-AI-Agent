@@ -246,6 +246,11 @@ and requires the CLI's final answer on stdout. Use an output wrapper or custom
 adapter if your CLI version cannot meet that contract. These are configuration
 recipes, not a claim of live validation across CLI/MCP versions.
 
+When the CLI ends with any status but 0, `judge` tries the session again in a fresh
+browser, up to two times. It does not after 126 and 127, which a shell gives for a
+program that it may not run or cannot find. A wrapper can end with 127 itself for
+anything else that only you can fix.
+
 A CLI whose browser cannot attach to ours should leave `QA_AGENT_AUTH` unset. It
 then authenticates itself and the prompt carries staging credentials, which
 `judge` warns about. This mode is local-only and is rejected by Browserbase judge.
@@ -379,7 +384,7 @@ raise.
 | `The claude adapter works only in the runner's browser, and this run has none.` | 3 | `--credentials-in-prompt` was given, or the login profile is missing. The same for `codex`. |
 | `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
 | `agent-browser <version> is too old: …`                         | 3    | It is older than 0.44.0. Update it with `npm install -g agent-browser@latest`. |
-| `agent-browser does not say its version, …`                     | 3    | `agent-browser --version` printed no version number.        |
+| `agent-browser does not say its version, …`                     | 3    | `agent-browser --version` printed no version number, or did not answer within 30 seconds. |
 | `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
 | `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow, without the prompt, which Codex repeats. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |

@@ -29,16 +29,18 @@ trap 'agent-browser --session "$session" close >/dev/null 2>&1 || true; rm -rf "
 
 # An old agent-browser can report a press as done that never reached the control, and
 # a working button then looks broken. The built-in adapters refuse the same versions.
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-node --input-type=module -e '
-  import { pathToFileURL } from "node:url";
-  const [rules, printed] = process.argv.slice(1);
-  const problem = (await import(pathToFileURL(rules))).agentBrowserProblem(printed);
-  if (problem) {
-    console.error(`${problem.message}\n${problem.hint}`);
-    process.exit(1);
-  }
-' "$here/../scripts/agent-workspace.mjs" "$(agent-browser --version)"
+printed="$(agent-browser --version)"
+if ! node -e '
+  const [, release, preview] = process.argv[1].match(/(\d+\.\d+\.\d+)(-[\w.]+)?/) ?? [];
+  const age = release?.localeCompare("0.44.0", "en", { numeric: true });
+  // 0.44.0-beta.1 is from before 0.44.0.
+  process.exit(age > 0 || (age === 0 && !preview) ? 0 : 1);
+' "$printed"; then
+  echo "agent-browser 0.44.0 or newer is needed, and this one answers \"$printed\"." >&2
+  echo "Update it: npm install -g agent-browser@latest, or brew upgrade agent-browser." >&2
+  # As for a program that is missing: the runner does not try again after 126 and 127.
+  exit 127
+fi
 
 # Staging pages are untrusted input to the model, so the agent's shell stays in
 # Codex's workspace-write sandbox: writes are limited to $work. Network stays on

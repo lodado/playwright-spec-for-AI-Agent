@@ -114,8 +114,12 @@ function agentBrowserSource({ dir, attaches, version }) {
   return `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
-if (process.argv[2] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
-const record =JSON.stringify({
+if (process.argv[2] === "--version") {
+  if (${version === null}) process.kill(process.pid, "SIGKILL");
+  console.log(${JSON.stringify(version)});
+  process.exit(0);
+}
+const record = JSON.stringify({
   args: process.argv.slice(2), cdp: process.env.AGENT_BROWSER_CDP,
   policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
 });
@@ -138,8 +142,9 @@ function isAlive(pid) {
 }
 
 /**
- * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null, agentBrowserVersion?: string }} [endings]
- *   how each program ends, where null leaves it uninstalled, and what `agent-browser --version` prints
+ * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null, agentBrowserVersion?: string | null }} [endings]
+ *   how each program ends, where null leaves it uninstalled, and what `agent-browser --version` prints, where
+ *   null has it killed before
  * @param {number | Array<"home" | "network" | "sockets">} [sandbox] how `codex sandbox` exits, where 10
  *   says that the sandbox holds, or what it closes for a command that it really runs
  */

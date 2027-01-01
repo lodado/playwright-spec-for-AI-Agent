@@ -311,6 +311,14 @@ describe("exec adapter", () => {
       .toThrow(new EnvironmentError("exec (codex) failed (exit 1): usage limit"));
   });
 
+  // A shell ends with 126 when it may not run a program, and with 127 when it does not find it.
+  it.each([[125, false], [126, true], [127, true], [128, false]])("to be: after exit %i a failure that only a person can mend: %s", (status, lasting) => {
+    vi.stubEnv("QA_AGENT_CMD", "./my-agent.sh");
+    spawnSyncMock.mockReturnValue(spawnResult({ status, stdout: "", stderr: "stopped" }));
+
+    expect(() => runExecAgent("judge this page", 5, {})).toThrow(expect.objectContaining({ exitCode: 3, lasting }));
+  });
+
   it("to be: never leaks an inherited checkpoint endpoint into a run without browser tools", () => {
     vi.stubEnv("QA_AGENT_CMD", "codex exec -");
     vi.stubEnv("QA_BROWSER_TOOLS_URL", "http://127.0.0.1:4100/");
