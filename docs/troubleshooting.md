@@ -33,6 +33,7 @@ spent. Add `--json` for machine-readable output.
 | `nothing, no test fits this account`                              | [No test fits the account](#no-test-fits-the-account)                        |
 | `nothing, every test that fits this account was skipped`          | [Every route redirects to login](#every-route-redirects-to-login)            |
 | The judge said `pass`, the run is `manual_review`                 | [The review took a pass back](#the-review-took-a-pass-back)                  |
+| `pass (not confirmed)`                                            | [What earns which result](./explanation/how-verdicts-are-decided.md#what-earns-which-result) |
 | `did not return valid JSON`                                       | [The agent output cannot be used](#the-agent-output-cannot-be-used)          |
 | `Malformed artifact` / `written by a newer version`               | [An artifact is malformed](#an-artifact-is-malformed-or-from-a-newer-version)|
 | `chain broken at entry N`                                         | [The run ledger chain is broken](#the-run-ledger-chain-is-broken)            |

@@ -176,6 +176,7 @@ A judgment written before version 9 has no `situation`.
 | `checkId`      | string                            | The test's ID in the plan.                                                          |
 | `item`         | string                            | The planned check title. Defaults to `"Untitled check"`.                            |
 | `document`     | string                            | The spec document the test is in, without `.md`.                                    |
+| `liveRunPolicy` | string                           | How far the judge was allowed to go: one of the [live-policy values](./annotations.md#live-policy-values). A `pass` under `judgment-interaction-no-confirm` stopped before the step that confirms; tables write it as `pass (not confirmed)`. |
 | `promise`      | string, optional                  | What the title promises a user, as the judge understood it.                         |
 | `detail`       | string                            | What the agent observed. The evidence rule reads this field.                        |
 | `result`       | `pass｜fail｜skip｜manual_review`   | An unrecognised value becomes `manual_review`.                                      |
@@ -500,12 +501,13 @@ judgment does not record it; the run's total lives on `results.summary.duration`
 taken from `agentMeta.durationMs`.
 
 Fields CTRF has no home for go under the schema's own `extra` extension point:
-per check `cause`, `confidence`, `evidenceRefs`, `document`, `promise`, `note`,
-`skipReason`, and `demotedFrom`; per report `page`, `status`, `cause`, `summary`,
+per check `cause`, `confidence`, `evidenceRefs`, `document`, `liveRunPolicy`, `promise`,
+`note`, `skipReason`, and `demotedFrom`; per report `page`, `status`, `cause`, `summary`,
 `recommendedAction`, `source`, `planSource`, `specHash`, `targetPath`, `situation`,
 `coverage`, `evidence`, and `runnerEvidence`. `situation` is a summary here:
-`{ account, judged, notJudged, leftOut, fitting, stopped }`, without quotes of the
-account page. `fitting` is the number of tests that fit the account.
+`{ account, judged, notJudged, leftOut, fitting, unconfirmed, stopped }`, without quotes
+of the account page. `fitting` is the number of tests that fit the account, and
+`unconfirmed` names the tests that passed without the step that confirms.
 
 ## Limits
 

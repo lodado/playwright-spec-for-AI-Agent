@@ -75,6 +75,7 @@ export function toCtrf(judgment, { page = "", tool = {} } = {}) {
             ? check.evidenceRefs
             : undefined,
           document: check?.document,
+          liveRunPolicy: check?.liveRunPolicy,
           promise: check?.promise,
           note: check?.note,
           skipReason: check?.skipReason,

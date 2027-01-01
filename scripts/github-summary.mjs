@@ -6,7 +6,7 @@
  * a broken or read-only CI environment must never be the reason a QA run fails.
  */
 import { appendFileSync } from "node:fs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 
 const DEFAULT_LIMIT = 10;
 const MAX_CELL = 120;
@@ -55,7 +55,7 @@ export function appendStepSummary(markdown) {
 export function renderChecksTable(checks, { limit = DEFAULT_LIMIT } = {}) {
   const rows = (Array.isArray(checks) ? checks : []).map(check => [
     cell(check?.item ?? "(unnamed)"),
-    cell(check?.result ?? "unknown", 20),
+    cell(describeResult({ ...check, result: check?.result ?? "unknown" }), 30),
     cell(check?.detail ?? ""),
   ]);
   return table(["Check", "Result", "Detail"], rows, limit);

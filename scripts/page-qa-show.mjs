@@ -22,7 +22,7 @@ import {
   ensureProjectConfig,
   parsePageArg,
 } from "./page-qa-paths.mjs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 import { hashSpecDefinition } from "./spec-hash.mjs";
 
 const MAX_DETAIL = 110;
@@ -81,7 +81,7 @@ function specStaleness(judgment, specPath) {
 }
 
 /** What only some checks carry: where one is from, and how its answer came about. */
-const OPTIONAL_CHECK_FIELDS = ["checkId", "document", "promise", "note", "demotedFrom", "skipReason"];
+const OPTIONAL_CHECK_FIELDS = ["checkId", "document", "liveRunPolicy", "promise", "note", "demotedFrom", "skipReason"];
 
 function collectChecks(judgment) {
   const checks = Array.isArray(judgment?.checks) ? judgment.checks : [];
@@ -206,7 +206,7 @@ function checkLines(report, { failedOnly = false } = {}) {
   }
   return table(
     checks.map(entry => [
-      entry.demotedFrom ? `${entry.result} (was ${entry.demotedFrom})` : entry.result,
+      describeResult(entry),
       entry.item,
       entry.cause || "-",
       entry.confidence || "-",

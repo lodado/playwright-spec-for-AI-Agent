@@ -135,7 +135,7 @@ open. `judge` reads the documents and never your test code.
 | ----------------------------- | --------------------------------------------------------------------------------- |
 | `readonly`                    | Inspect the page. No mutating clicks.                                           |
 | `safe-interaction`            | Follow the steps in the plan; dismiss risky dialogs with Esc. Must be executed. |
-| `safe-interaction-no-confirm` | Open the flow, stop before the confirm or destructive submit.                   |
+| `safe-interaction-no-confirm` | Open the flow, stop before the confirm or destructive submit. Reported as `pass (not confirmed)`. |
 | `mock-judgment`               | The CI test used `page.route` mocks. Judge by intent, not by mock literals.     |
 | `subscription-mutation`       | Blocked on live: reported as `skip`.                                            |
 | `auth-mock`                   | Blocked on live: reported as `skip`.                                            |

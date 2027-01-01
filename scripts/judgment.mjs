@@ -14,7 +14,7 @@ import {
   isInterrupted,
 } from "./errors.mjs";
 import { decideSessions, listRunnerFiles, worstCause } from "./judge-verdict.mjs";
-import { situationLines, summarizeSituation } from "./situation-report.mjs";
+import { describeResult, situationLines, summarizeSituation } from "./situation-report.mjs";
 
 const RECORDING_LABELS = { tracePath: "trace", harPath: "har", videoPath: "video" };
 
@@ -25,9 +25,8 @@ export function tableCell(value) {
 
 export function renderMarkdown(judgment) {
   const checkRows = (judgment.checks ?? []).map(check => {
-    const demoted = check.demotedFrom ? ` (was ${check.demotedFrom})` : "";
     const detail = [check.detail, check.note && `Note: ${check.note}`].filter(Boolean).join(" ");
-    return `| ${[`${check.result}${demoted}`, check.cause, check.item, check.promise, detail].map(tableCell).join(" | ")} |`;
+    return `| ${[describeResult(check), check.cause, check.item, check.promise, detail].map(tableCell).join(" | ")} |`;
   });
 
   return [
@@ -154,9 +153,12 @@ export function buildJudgment({ run, plan, result, situation, lastJudged, judged
   // The checks below name the tests that were handed out.
   const { checkIds: _handedOut, ...account } = situation;
   const documentOf = new Map(plan.documents.flatMap(({ name, tests }) => tests.map(({ checkId }) => [checkId, name])));
-  const checks = decision.checks.map(check =>
-    documentOf.has(check.checkId) ? { ...check, document: documentOf.get(check.checkId) } : check
-  );
+  const policyOf = new Map(plan.plannedChecks.map(({ checkId, liveRunPolicy }) => [checkId, liveRunPolicy]));
+  const checks = decision.checks.map(check => ({
+    ...check,
+    ...(documentOf.has(check.checkId) ? { document: documentOf.get(check.checkId) } : {}),
+    ...(policyOf.get(check.checkId) ? { liveRunPolicy: policyOf.get(check.checkId) } : {}),
+  }));
   const judgedFrom = name => checks.filter(check => check.document === name && wasJudged(check)).length;
   // A session's own record misses what the survey saw, and what a try saw that broke.
   const { violations } = decision;

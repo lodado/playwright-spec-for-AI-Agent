@@ -106,7 +106,7 @@ execute — and a staging mode.
 | ----------------------------- | --------------------------------- | ------------ | -------------------------------------------------------------------------------------------------- |
 | `readonly`                    | `executable-readonly`             | read-only    | Inspect the page; no mutating clicks.                                                            |
 | `safe-interaction`            | `executable-interaction`          | interaction  | Perform the `When` steps of the spec document once; dismiss risky dialogs with Esc. Mandatory to execute — not skippable for caution alone. |
-| `safe-interaction-no-confirm` | `judgment-interaction-no-confirm` | interaction  | Open the flow, stop before the confirm or destructive submit, Esc out.                           |
+| `safe-interaction-no-confirm` | `judgment-interaction-no-confirm` | interaction  | Open the flow, stop before the confirm or destructive submit, Esc out. A pass holds only up to that step, and reports write it as `pass (not confirmed)`. |
 | `mock-judgment`               | `judgment-mock-api`               | read-only    | The CI test relied on `page.route` mocks that cannot be replayed. Look only, and judge the promise with the data the account has. |
 | `subscription-mutation`       | `blocked-subscription-mutation`   | interaction  | Blocked on live: reported as `skip`.                                                             |
 | `auth-mock`                   | `blocked-auth-mock`               | auth         | Blocked on live: reported as `skip`.                                                             |

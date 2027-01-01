@@ -89,6 +89,14 @@ content is meant, and a missing piece of it is a `fail`. A position, an order, o
 layout that only they mention is not part of the promise: a list with the same
 content passes where `Then` speaks of a table.
 
+A test with the policy `safe-interaction-no-confirm` ends before the step that
+confirms, so nobody sees what that step brings. "Sending the report tells the user
+whether it was sent" then passes when the report can be opened and its send button
+is ready to press. Reports do not call that a plain pass: the table says
+`pass (not confirmed)`, and the head counts such tests under `Not confirmed`. If the
+last step is harmless on your staging site, give the test `safe-interaction`, and the
+judge takes it.
+
 These rules stand once, in `scripts/judge-rules.mjs`. The judge, the reviewer, and
 the [benchmark](../how-to/benchmark.md) are given the same sentences.
 

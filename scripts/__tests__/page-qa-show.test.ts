@@ -194,6 +194,15 @@ describe("renderShowReport", () => {
     expect(renderShowReport(report)).toMatch(/^ {2}manual_review \(was pass\) +shows an account health score/m);
   });
 
+  it("tells a pass that stopped before the step that confirms from a full one", () => {
+    const unconfirmed = { item: "sends the report", result: "pass", detail: "The button is there.", liveRunPolicy: "judgment-interaction-no-confirm" };
+    writeArtifact("demo-hermes-judgment.json", { ...JUDGMENT, checks: [unconfirmed] });
+    const report = buildShowReport("demo");
+
+    expect(report.checks).toMatchObject([unconfirmed]);
+    expect(renderShowReport(report)).toMatch(/^ {2}pass \(not confirmed\) +sends the report/m);
+  });
+
   it("names the answers without a second look, and shows no review of an earlier run", () => {
     const review = { overallReview: "approved", summary: "Fine.", criteria: [], unchecked: ["shows the plan name"], reviewedRunId: JUDGMENT.runId };
     writeArtifact("demo-hermes-judgment.json", JUDGMENT);

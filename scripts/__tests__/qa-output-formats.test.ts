@@ -132,12 +132,13 @@ describe("CTRF projection", () => {
   it("says which account it is about, and how each check was read", () => {
     const check = {
       item: "clears filters", result: "skip", detail: "", document: "basic", promise: "Filters can be undone.",
-      note: 'The button says "Reset".', skipReason: "not-applicable", demotedFrom: "fail",
+      note: 'The button says "Reset".', skipReason: "not-applicable", demotedFrom: "fail", liveRunPolicy: "judgment-interaction-no-confirm",
     };
     const { tests: [test], extra } = toCtrf({ ...judgment, checks: [check], situation: BASIC_SITUATION }).results;
 
     expect(test.extra).toEqual({
       document: "basic", promise: "Filters can be undone.", note: 'The button says "Reset".', skipReason: "not-applicable", demotedFrom: "fail",
+      liveRunPolicy: "judgment-interaction-no-confirm",
     });
     expect(extra.situation).toMatchObject({ account: "plan: Basic", judged: [{ name: "basic" }, { name: "common" }] });
     expect(JSON.stringify(extra)).not.toContain("someone@example.com");
@@ -398,6 +399,20 @@ describe("GitHub step summary", () => {
     expect(markdown.split("\n").filter(line => line.startsWith("| check"))).toHaveLength(3);
     expect(markdown).toContain("+11 more");
     expect(markdown).toContain("a \\| b c");
+  });
+
+  it("tells a full pass from one that nobody confirmed and from one that was taken back", () => {
+    const markdown = renderChecksTable([
+      { item: "opens the report", result: "pass", liveRunPolicy: "executable-interaction" },
+      { item: "sends the report", result: "pass", liveRunPolicy: "judgment-interaction-no-confirm" },
+      { item: "deletes the report", result: "manual_review", demotedFrom: "pass" },
+      { item: "is of a version nobody knows" },
+    ]);
+
+    expect(markdown).toContain("| opens the report | pass |");
+    expect(markdown).toContain("| sends the report | pass (not confirmed) |");
+    expect(markdown).toContain("| deletes the report | manual_review (was pass) |");
+    expect(markdown).toContain("| is of a version nobody knows | unknown |");
   });
 
   it("returns an empty string rather than an empty table", () => {
