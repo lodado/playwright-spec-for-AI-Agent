@@ -15,7 +15,7 @@ inputs:
     description: "Comma-separated page slugs. One nightly run per page."
     required: true
   adapter:
-    description: "QA_AI_ADAPTER value: hermes, aside, exec, fixture, or a module specifier."
+    description: "QA_AI_ADAPTER value: hermes, claude, codex (on a macOS runner only), aside, exec, fixture, or a module specifier."
     required: false
     default: hermes
   config-path:
