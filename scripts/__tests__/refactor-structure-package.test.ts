@@ -26,8 +26,14 @@ describe("package.json exports as the cleaned public surface [O14]", () => {
     expect(Object.keys(manifest.exports).filter((key) => key.includes("*"))).toStrictEqual([]);
   });
 
-  it("to be version 8.0.0", () => {
-    expect(manifest.version).toBe("8.0.0");
+  it("to be one version in every file that a release changes", () => {
+    const text = (path: string) => readFileSync(join(repoRoot, path), "utf8");
+    const { version } = manifest;
+    expect({
+      "package-lock.json": JSON.parse(text("package-lock.json")).version,
+      ".release-please-manifest.json": JSON.parse(text(".release-please-manifest.json"))["."],
+      "CHANGELOG.md": /^## \[([^\]]+)\]/m.exec(text("CHANGELOG.md"))?.[1],
+    }).toStrictEqual({ "package-lock.json": version, ".release-please-manifest.json": version, "CHANGELOG.md": version });
   });
 
   it("to be both removed specifiers ./scripts/* and ./* listed under BREAKING CHANGES of the 8.0.0 release entry", () => {
