@@ -20,8 +20,10 @@ const CUT = "truncated to what surrounds the quotes";
 /**
  * A file the runner captured, with its text, or with a `status` that says why
  * it has none. One that shows what another shows points to it with `sameAs`.
+ * `cutFrom` is the whole text while `text` is only a passage of it.
  *
  * @typedef {{ path: string, status: string, text?: string, sameAs?: string }} Snapshot
+ * @typedef {Snapshot & { cutFrom?: string }} Capture
  * @typedef {{ checks: any[], snapshots: Snapshot[], shown: Map<string, Snapshot>, size: number }} Part
  */
 
@@ -35,22 +37,31 @@ function openPart() {
   return { checks: [], snapshots: [], shown: new Map(), size: 0 };
 }
 
+/**
+ * What a part knows a text by. Two captures that only read alike around a quote
+ * are not the same, so a passage is known together with what it was cut from.
+ */
+function keyOf({ text, cutFrom }) {
+  return cutFrom ? `${cutFrom}\0${text}` : text;
+}
+
 /** What the part grows by when it takes the captures in: each text once. */
 function growthOf(part, captures, limit = Infinity) {
-  const texts = new Set(captures.map(({ text }) => text).filter(text => text && !part.shown.has(text)));
-  return [...texts].reduce((size, text) => size + Math.min(text.length, limit), 0);
+  const textAt = new Map(captures.filter(({ text }) => text).map(capture => [keyOf(capture), capture.text]));
+  return [...textAt].reduce((size, [key, text]) => (part.shown.has(key) ? size : size + Math.min(text.length, limit)), 0);
 }
 
 function fits(part, captures, limit) {
   return part.size + growthOf(part, captures, limit) <= MAX_PART_CHARS;
 }
 
-/** @param {Snapshot} capture what it becomes in this part: itself, a pointer to the same text, its beginning, or a note that it is missing */
-function shownAs(part, { path, status, text }, limit) {
+/** @param {Capture} capture what it becomes in this part: itself, a pointer to the same text, its beginning, or a note that it is missing */
+function shownAs(part, capture, limit) {
+  const { path, status, text } = capture;
   if (!text) return { path, status };
-  const same = part.shown.get(text);
+  const same = part.shown.get(keyOf(capture));
   if (same) return { path, status: same.status, sameAs: same.path };
-  if (!fits(part, [{ text }], limit)) return { path, status: "omitted: no room left in this prompt" };
+  if (!fits(part, [capture], limit)) return { path, status: "omitted: no room left in this prompt" };
   return text.length > limit ? { path, status: "truncated", text: text.slice(0, limit) } : { path, status, text };
 }
 
@@ -79,24 +90,26 @@ function passagesAround(places, text, limit) {
  *
  * @param {Snapshot[]} captures
  * @param {string[]} quotes what the claim quotes from them
- * @returns {Snapshot[]}
+ * @returns {Capture[]}
  */
 function cutToFit(captures, quotes) {
   if (fits(openPart(), captures)) return captures;
   const share = Math.floor(MAX_PART_CHARS / new Set(captures.flatMap(({ text }) => text || [])).size);
   return captures.map(({ path, status, text = "" }) =>
-    text.length > share ? { path, status: CUT, text: passagesAround(findPlacesOf(quotes, text), text, share) } : { path, status, text });
+    text.length > share
+      ? { path, status: CUT, text: passagesAround(findPlacesOf(quotes, text), text, share), cutFrom: text }
+      : { path, status, text });
 }
 
 function take(part, captures, limit = Infinity) {
   for (const capture of captures) {
     // Two checks can quote different passages of one long capture.
-    if (part.snapshots.some(({ path }) => path === capture.path) && (!capture.text || part.shown.has(capture.text))) continue;
+    if (part.snapshots.some(({ path }) => path === capture.path) && (!capture.text || part.shown.has(keyOf(capture)))) continue;
     const snapshot = shownAs(part, capture, limit);
     part.snapshots.push(snapshot);
     if (!snapshot.text) continue;
     part.size += snapshot.text.length;
-    part.shown.set(capture.text, snapshot);
+    part.shown.set(keyOf(capture), snapshot);
   }
 }
 

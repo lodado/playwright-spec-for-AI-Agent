@@ -107,6 +107,14 @@ describe("planReviewParts", () => {
       expect(shown[0]).toContain("the badge");
       expect(shown[1]).toContain("the price");
     });
+
+    it("calls two captures the same only when they are, and not when they read alike around the quote", () => {
+      const captures = [showing("before", "the badge", 60_000, 70_000), showing("after", "the badge", 70_000, 60_000), showing("again", "the badge", 60_000, 70_000)];
+      const [{ snapshots }] = planReviewParts({ checks: [quoting("a", "the badge", "before", "after", "again")] }, captures);
+
+      expect(snapshots.map(({ path, sameAs }) => [path, sameAs])).toEqual([["before", undefined], ["after", undefined], ["again", "before"]]);
+      expect(snapshots.slice(0, 2).every(({ text }) => text?.includes(" the badge "))).toBe(true);
+    });
   });
 
   it("makes no prompt for captures that nobody cites, and lists only so many of them", () => {
@@ -126,7 +134,8 @@ describe("planReviewParts", () => {
   });
 
   it("looks at every check once, with every capture it cites, in prompts that fit, and cuts only what one prompt does not hold", () => {
-    const length = fc.integer({ min: 0, max: 80_000 });
+    // Captures of equal length are what makes two of them the same, or alike around the quote.
+    const length = fc.oneof(fc.integer({ min: 0, max: 80_000 }), fc.constantFrom(0, 25_000, 50_000));
     const captures = fc.uniqueArray(
       fc.record({ path: fc.stringMatching(/^c[0-9]$/), before: length, after: length, page: fc.constantFrom("p", "q", "r") }),
       { selector: ({ path }) => path },
@@ -137,21 +146,25 @@ describe("planReviewParts", () => {
       const all = files.map(({ path, before, after, page }) => ({ path, status: "ok", text: `${page.repeat(before)} the badge ${page.repeat(after)}` }));
       const checks = refs.map((paths, index) => ({ ...check(`chk${index}`, ...paths), detail: 'It shows "the badge".' }));
       const parts = planReviewParts({ checks }, all);
+      const wholeOf = new Map(all.map(({ path, text }) => [path, text]));
 
       expect(checksOf(parts).flat().sort()).toEqual(checks.map(({ checkId }) => checkId).sort());
       for (const { judgment, snapshots } of parts) {
-        const textOf = ({ text, sameAs }: { text?: string; sameAs?: string }) => text ?? snapshots.find(({ path }) => path === sameAs)?.text ?? "";
+        /** One prompt can show a capture twice: a passage for one check, and all of it for another. */
+        const textsAt = (wanted?: string) => snapshots.flatMap(({ path, text }) => (path === wanted && text ? [text] : []));
+        const textsOf = ({ text, sameAs }: { text?: string; sameAs?: string }) => (text ? [text] : textsAt(sameAs));
+        expect(snapshots.every(({ path, sameAs }) => !sameAs || wholeOf.get(path) === wholeOf.get(sameAs))).toBe(true);
         expect(snapshots.reduce((sum, { text = "" }) => sum + text.length, 0)).toBeLessThanOrEqual(MAX_PART_CHARS);
         for (const { evidenceRefs } of judgment.checks as Array<{ evidenceRefs: string[] }>) {
           const cited = all.filter(({ path }) => evidenceRefs.includes(path));
           const isTooLong = [...new Set(cited.map(({ text }) => text))].join("").length > MAX_PART_CHARS;
           for (const { path, text } of cited) {
-            const shown = snapshots.filter(snapshot => snapshot.path === path).map(textOf);
+            const shown = snapshots.filter(snapshot => snapshot.path === path).flatMap(textsOf);
             expect(shown.some(part => (isTooLong ? part.includes(" the badge ") : part === text))).toBe(true);
           }
         }
       }
-    }));
+    }), { numRuns: 1000, seed: 20270101 });
   });
 });
 
