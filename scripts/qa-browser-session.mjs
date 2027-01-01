@@ -241,6 +241,26 @@ function isMainFrameNavigation(request) {
 }
 
 /**
+ * Collects the addresses that tabs open, and returns them when it is asked. That has
+ * to be at the end: the first request of a new tab comes before the tab has a frame.
+ */
+function watchTabAddresses(context) {
+  const navigations = [];
+  context.on("request", request => {
+    if (request.isNavigationRequest()) navigations.push(request);
+  });
+  const isOfFrameInPage = request => {
+    try {
+      return request.frame().parentFrame() !== null;
+    } catch {
+      // A tab that was gone before it had a frame.
+      return false;
+    }
+  };
+  return () => new Set(navigations.filter(request => !isOfFrameInPage(request)).map(request => request.url()));
+}
+
+/**
  * Puts on record where a tab arrived past the guard, which stops neither a
  * redirect (Playwright hands a route only the request that it answers) nor a link
  * that opens another site in a new tab. It fails no run: an expired login ends on
@@ -451,6 +471,7 @@ async function launchIntoProfile(profileDir, {
     ...(recordVideoDir ? { recordVideo: { dir: recordVideoDir } } : {}),
     ...(rawHar ? { recordHar: { path: rawHar, content: "omit" } } : {}),
   });
+  const listTabAddresses = watchTabAddresses(context);
 
   try {
     if (sessionCookies.length > 0) await context.addCookies(sessionCookies);
@@ -519,7 +540,8 @@ async function launchIntoProfile(profileDir, {
     }
     if (rawHar) {
       try {
-        writeFileSync(evidence.harPath, JSON.stringify(listRequests(JSON.parse(readFileSync(rawHar, "utf8")))));
+        const requests = listRequests(JSON.parse(readFileSync(rawHar, "utf8")), listTabAddresses());
+        writeFileSync(evidence.harPath, JSON.stringify(requests));
       } catch (error) {
         evidence.violations.push({ kind: "capture-failed", detail: `har: ${describe(error)}` });
         evidence.harPath = null;

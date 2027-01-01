@@ -89,26 +89,23 @@ function describe(error) {
   return error?.message ?? String(error);
 }
 
-/** Whether a request was for the page of a tab, and not for a frame or a file in it. Only a browser sets this header. */
-function opensTab({ headers }) {
-  return headers.some(({ name, value }) => name.toLowerCase() === "sec-fetch-dest" && value === "document");
-}
-
 /**
  * The requests of a Playwright HAR without what signs them in. Evidence is uploaded
  * and passed on, and a HAR has the cookies, keys, forms and answers of a signed-in
  * page. This names what stays, so a field that a later Playwright adds stays out.
  *
- * @param {{ log: { entries: any[] } }} har
+ * @param {{ log: Record<string, any> }} har
+ * @param {Set<string>} tabAddresses what the tabs opened. A HAR does not tell it from
+ *   the address of a frame in a page, and only a tab can leave the site under test.
  */
-export function listRequests({ log: { version, creator, browser, pages, entries } }) {
+export function listRequests({ log: { version, creator, browser, pages, entries } }, tabAddresses) {
   const requests = entries.map(({ pageref, startedDateTime, time, timings, request, response }) => ({
     pageref,
     startedDateTime,
     time,
     timings,
     cache: {},
-    ...(opensTab(request) ? { _resourceType: "document" } : {}),
+    ...(tabAddresses.has(request.url) ? { _resourceType: "document" } : {}),
     request: {
       method: request.method,
       url: reportableUrl(request.url),

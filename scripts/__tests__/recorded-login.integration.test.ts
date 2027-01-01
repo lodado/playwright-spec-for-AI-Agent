@@ -27,7 +27,12 @@ let otherSite: Server;
 let browser: Browser | undefined;
 let root = "";
 
-const originOf = (server: Server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+const portOf = (server: Server) => (server.address() as AddressInfo).port;
+const originOf = (server: Server) => `http://127.0.0.1:${portOf(server)}`;
+
+/** Another site on plain http. Chromium sends less about a request to it than to https or this machine. */
+const elsewhere = () => `http://elsewhere.test:${portOf(otherSite)}`;
+const FIND_ELSEWHERE = "--host-resolver-rules=MAP elsewhere.test 127.0.0.1";
 
 async function serve(listener: RequestListener) {
   const server = createServer(listener);
@@ -35,7 +40,7 @@ async function serve(listener: RequestListener) {
   return server;
 }
 
-const signedInPage = () => `<!doctype html><title>Account</title><h1>Account</h1><iframe src="${originOf(otherSite)}/advert"></iframe>
+const signedInPage = () => `<!doctype html><title>Account</title><h1>Account</h1><iframe src="${elsewhere()}/advert"></iframe>
 <script>
   localStorage.setItem("token", "${LOGIN.storage}");
   fetch("/api/session?token=${LOGIN.query}", {
@@ -74,10 +79,18 @@ const sessionCookies = () => [{ name: "session", value: LOGIN.cookie, url: origi
 
 /** The two ways a run gets a browser, each with its own way to sign it in. */
 const SESSIONS = {
-  launched: (options: object) => launchAuthenticatedBrowser({ ...options, temporaryProfile: true, sessionCookies: sessionCookies() }),
+  launched: (options: object) => launchAuthenticatedBrowser({
+    ...options,
+    temporaryProfile: true,
+    sessionCookies: sessionCookies(),
+    chromiumFactory: async () => ({
+      launchPersistentContext: (profile: string, given: { args: string[] }) =>
+        chromium.launchPersistentContext(profile, { ...given, args: [...given.args, FIND_ELSEWHERE] }),
+    }),
+  }),
   async attached(options: object) {
     const port = await findFreePort();
-    browser = await chromium.launch({ args: [`--remote-debugging-port=${port}`] });
+    browser = await chromium.launch({ args: [`--remote-debugging-port=${port}`, FIND_ELSEWHERE] });
     return connectExistingBrowser({
       ...options,
       cdpUrl: `http://127.0.0.1:${port}`,
@@ -86,14 +99,21 @@ const SESSIONS = {
   },
 };
 
-/** Opens the signed-in page, then leaves for another site, and returns the session's evidence. */
+/** Opens the signed-in page, goes to another site in a new tab and then in the same one, and returns the evidence. */
 async function recordSession(kind: keyof typeof SESSIONS) {
   root = mkdtempSync(join(tmpdir(), "qa-recorded-"));
   const session = await SESSIONS[kind]({ root, evidenceDir: join(root, "evidence"), label: "run" });
-  const page = await (session.context as BrowserContext).newPage();
+  const context: BrowserContext = session.context;
+  const page = await context.newPage();
   await page.goto(`${originOf(site)}/account`);
   await page.getByText("Signed in").waitFor();
-  await page.goto(`${originOf(otherSite)}/elsewhere`);
+  const [newTab] = await Promise.all([
+    context.waitForEvent("page"),
+    page.evaluate(address => { window.open(address); }, `${elsewhere()}/new-tab`),
+  ]);
+  await newTab.waitForLoadState();
+  await newTab.close();
+  await page.goto(`${elsewhere()}/left`);
   return session.close();
 }
 
@@ -129,12 +149,13 @@ describe.skipIf(!existsSync(chromium.executablePath()))("the evidence of a signe
     ]));
   });
 
-  it("to be enough to find a write and a tab that left the site, but not the frame of an advert", async () => {
+  it("to be enough to find a write and every tab on another site, but not the frame of an advert", async () => {
     const { harPath } = await recordSession("launched");
 
     expect(analyzeHarViolations(JSON.parse(readFileSync(harPath!, "utf8")), { allowedOrigins: [originOf(site)] })).toEqual([
       { kind: "unexpected-mutation", detail: "POST /api/session" },
-      { kind: "off-origin-navigation", detail: `${originOf(otherSite)}/elsewhere` },
+      { kind: "off-origin-navigation", detail: `${elsewhere()}/new-tab` },
+      { kind: "off-origin-navigation", detail: `${elsewhere()}/left` },
     ]);
   });
 });
