@@ -267,7 +267,7 @@ These files get uploaded and passed on, so the runner leaves out what signs in:
 | ---------------- | --------------------------------------------------------------------------------------------------------- |
 | HAR              | A list of the requests: time, method, address without its query, status, and size. No cookies, headers, or bodies. |
 | trace            | Pictures of the session with their times. `npx playwright show-trace <file>` shows them as a film strip. Console messages, calls, and requests are left out. |
-| ARIA snapshot    | The page as text. `[redacted]` stands for the content of a password field, for the query of a link, and for a fragment with a value (`#access_token=…`). |
+| ARIA snapshot    | The page as text. `[redacted]` stands for the content of a password field, also in the name of a table row or a button around it. In the address of a link it stands for the query, and for a fragment that is more than words and small numbers: `#pricing` stays, `#access_token=…` goes. |
 | checkpoint, upload receipt | The address of the page without its query and fragment.                                          |
 
 Three things stay, so protect the files like the account itself:

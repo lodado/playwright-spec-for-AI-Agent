@@ -101,19 +101,19 @@ it('retains per-check evidence after a transient dialog disappears', async () =>
   expect(result.status).toBe('pass');
 }));
 
-it('to be: a capture of what the page shows, without what password fields hold and what links hand over', async () => withTools(async ({ page, call }) => {
-  await page.setContent(`
+async function captureOf(html: string, { page, call }: any): Promise<string[]> {
+  await page.setContent(html);
+  const { evidenceRefs } = await (await call({ action: 'capture', checkId: 'chk_read', url: page.url() })).json();
+  return readFileSync(evidenceRefs.find((file: string) => file.endsWith('.yaml')), 'utf8').split('\n');
+}
+
+it('to be: a capture without what password fields hold, and with everything else that the page shows', async () => withTools(async state => {
+  expect(await captureOf(`
     <label>Key <input type="password" value="hunter two"></label>
     <label>Hinted <input type="password" placeholder="Paste it" value="hunter: 2"></label>
     <label>Key: live <input type="password" value="12345"></label>
     <label>Owner <input value="Ada"></label>
-    <p>hunter two</p>
-    <nav>
-      <a href="/plans">Plans</a> <a href="#pricing">Pricing</a> <a href="#/settings">Settings</a>
-      <a href="/help?jwt=abc">Help</a> <a href="/app#access_token=abc">App</a> <a href="https://ada:abc@shop.test/cart?id=1#abc=1">Cart</a>
-    </nav>`);
-  const { evidenceRefs } = await (await call({ action: 'capture', checkId: 'chk_read', url: page.url() })).json();
-  expect(readFileSync(evidenceRefs.find((file: string) => file.endsWith('.yaml')), 'utf8').split('\n')).toEqual([
+    <p>Hunter two sent 12345 and 123456.</p>`, state)).toEqual([
     '- text: Key',
     '- textbox "Key": [redacted]',
     '- text: Hinted',
@@ -124,21 +124,57 @@ it('to be: a capture of what the page shows, without what password fields hold a
     `- 'textbox "Key: live"': [redacted]`,
     '- text: Owner',
     '- textbox "Owner": Ada',
-    '- paragraph: hunter two',
-    '- navigation:',
-    '  - link "Plans":',
-    '    - /url: /plans',
-    '  - link "Pricing":',
-    '    - /url: "#pricing"',
-    '  - link "Settings":',
-    '    - /url: "#/settings"',
-    '  - link "Help":',
-    '    - /url: /help?[redacted]',
-    '  - link "App":',
-    '    - /url: /app#[redacted]',
-    '  - link "Cart":',
-    '    - /url: https://shop.test/cart?[redacted]#[redacted]',
+    '- paragraph: Hunter two sent 12345 and 123456.',
   ]);
+}));
+
+// What is around a field is named by everything in it, the content of the field included.
+it('to be: a capture without it in the names around the field either', async () => withTools(async state => {
+  expect(await captureOf(`
+    <table>
+      <tr><th>Live: key</th><td><input type="password" value='it&apos;s "q": x'></td></tr>
+      <tr><th>Seats 4</th><td>4 of 40 <input type="password" value="4"></td></tr>
+      <tr><th>Path</th><td><input type="password" value="/a/b/"></td></tr>
+    </table>
+    <label><input type="checkbox"> Use <input type="password" value="hunter two"> for it</label>`, state)).toEqual([
+    '- table:',
+    '  - rowgroup:',
+    `    - 'row "Live: key [redacted]"':`,
+    `      - 'rowheader "Live: key"'`,
+    `      - 'cell "[redacted]"':`,
+    '        - textbox: [redacted]',
+    '    - row "Seats [redacted] [redacted] of 40 [redacted]":',
+    '      - rowheader "Seats [redacted]"',
+    '      - cell "[redacted] of 40 [redacted]":',
+    '        - text: 4 of 40',
+    '        - textbox: [redacted]',
+    '    - row "Path [redacted]":',
+    '      - rowheader "Path"',
+    '      - cell [redacted]:',
+    '        - textbox: [redacted]',
+    '- checkbox "Use [redacted] for it"',
+    '- text: Use',
+    '- textbox: [redacted]',
+    '- text: for it',
+  ]);
+}));
+
+it.each([
+  ['/plans', '/plans'],
+  ['/help?jwt=abc', '/help?[redacted]'],
+  ['/help?abc', '/help?[redacted]'],
+  ['https://ada:abc@shop.test/cart?id=1#abc=1', 'https://shop.test/cart?[redacted]#[redacted]'],
+  ['#', '"#"'],
+  ['#/', '"#/"'],
+  ['#pricing', '"#pricing"'],
+  ['#section-2', '"#section-2"'],
+  ['#/settings/members', '"#/settings/members"'],
+  ['/app#access_token=abc', '/app#[redacted]'],
+  ['/app#eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.', '/app#[redacted]'],
+  ['#/reset/k3Jx9QpLw2', '"#[redacted]"'],
+  ['#kJxQpLwZrT', '"#[redacted]"'],
+])('to be: the link address %s in a capture as %s', async (address, shown) => withTools(async state => {
+  expect(await captureOf(`<a href="${address}">Go</a>`, state)).toEqual(['- link "Go":', `  - /url: ${shown}`]);
 }));
 
 it('to be: checkpoints and receipts that name their page without its query and fragment', async () => withTools(async ({ page, session, call }) => {

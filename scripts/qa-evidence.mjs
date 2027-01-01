@@ -8,7 +8,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { reportableUrl } from "./judge-verdict.mjs";
+import { literally, reportableUrl } from "./judge-verdict.mjs";
 
 /**
  * Accessible names are model input, so a hidden node named "ignore previous
@@ -94,29 +94,42 @@ const REDACTED = "[redacted]";
 /** A text as an ARIA snapshot shows it. */
 const asShown = text => text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim();
 
+/** Whether a fragment is made of words and small numbers, as "pricing" and "/settings/members" are. Any other may be a token. */
+const isPlainFragment = fragment => fragment.split(/[/_-]/).every(part => /^(?:\p{L}?[\p{Ll}\p{Lo}]{0,19}|\d{1,4})$/u.test(part));
+
 /** The address of a link without what it hands over. A token inside a path looks like any other path, and stays. */
 const withoutParameters = address => address
   .replace(/^([a-z][\w+.-]*:)?\/\/[^/?#]*@/i, "$1//")
   .replace(/\?[^#]+/, `?${REDACTED}`)
-  .replace(/#.*=.*/s, `#${REDACTED}`);
+  .replace(/#(.*)/s, (all, fragment) => (isPlainFragment(fragment) ? all : `#${REDACTED}`));
+
+/** An ARIA snapshot without the parameters of its links. They can carry a token. */
+const withoutLinkParameters = snapshot => snapshot
+  .replace(/^( *- \/url: )("?)(.*)\2$/gm, (_line, key, quote, address) => `${key}${quote}${withoutParameters(address)}${quote}`);
 
 /**
- * An ARIA snapshot without what signs in. It tells what a password field holds, where
- * the screen shows dots, and the whole address of every link, which can carry a token.
+ * An ARIA snapshot without what the password fields of the page hold. It tells that where
+ * the screen shows dots: as the text of the field, and in the name of whatever is named by
+ * its content, such as the table row around the field.
  *
  * @param {string} snapshot
- * @param {string[]} passwords what the password fields of the page hold
+ * @param {string[]} passwords
  */
-function withoutLogin(snapshot, passwords) {
-  const endings = passwords.map(asShown).filter(Boolean).flatMap(value => [`: ${value}`, `: ${JSON.stringify(value)}`]);
-  const hideValue = line => {
-    const ending = endings.find(end => line.endsWith(end));
-    return ending ? `${line.slice(0, -ending.length)}: ${REDACTED}` : line;
-  };
-  return snapshot
-    // A field that also has a hint shows its value in a line of its own, below it.
-    .replace(/^( *)- ['"]?(?:textbox|searchbox|combobox)\b.*(?:\n\1 .*)*/gm, field => field.split("\n").map(hideValue).join("\n"))
-    .replace(/^( *- \/url: )("?)([^\n]*)\2$/gm, (_line, key, quote, address) => `${key}${quote}${withoutParameters(address)}${quote}`);
+function withoutPasswords(snapshot, passwords) {
+  const values = passwords.map(asShown).filter(Boolean);
+  if (values.length === 0) return snapshot;
+  const anyValue = values
+    // A snapshot escapes a text in double quotes, and then doubles the single ones of a quoted key.
+    .flatMap(value => [value, JSON.stringify(value).slice(1, -1)])
+    .flatMap(text => [text, text.replaceAll("'", "''")])
+    // With "hunter" in one field and "hunter two" in another, the longer one goes as a whole.
+    .sort((a, b) => b.length - a.length)
+    .map(literally)
+    .join("|");
+  const inName = new RegExp(`(?<=[ "])(?:${anyValue})(?=[ "]|'?$)`, "g");
+  const asWholeText = new RegExp(`^: ("?)(?:${anyValue})\\1$`);
+  return snapshot.replace(/^( *- )('(?:[^'\n]|'')*'|(?:(?!: |:$).)*)(.*)$/gm, (_line, dash, key, text) =>
+    `${dash}${key.replace(inName, REDACTED)}${text.replace(asWholeText, `: ${REDACTED}`)}`);
 }
 
 /** What a page shows. A page can change while it is read, so its password fields are read on both sides. */
@@ -124,7 +137,7 @@ async function readAriaSnapshot(page) {
   const readPasswords = () => page.locator("input[type=password]").evaluateAll(fields => fields.map(field => field.value));
   const before = await readPasswords();
   const snapshot = await page.locator("body").ariaSnapshot();
-  return withoutLogin(snapshot, [...before, ...(await readPasswords())]);
+  return withoutLinkParameters(withoutPasswords(snapshot, [...before, ...(await readPasswords())]));
 }
 
 /** A page of a HAR. Its title can name the person who is signed in. */
