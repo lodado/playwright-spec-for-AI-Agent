@@ -13,6 +13,36 @@
 > forward, commit subjects are written in English (see `CONTRIBUTING.md`),
 > because release-please publishes each one unedited.
 
+## [9.0.0](https://github.com/lodado/playwright-spec-for-AI-Agent/compare/v8.0.0...v9.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* the spec document is a folder, `<page>.qa-spec/`, with one document per account situation. Run `spec-doc` and review what it writes. `judge` chooses the tests by what the account shows, `@qa-always-run` tests included; `--state=<id>` names them by hand. The judgment has `situation` instead of `accountState` and `notApplicable`. `expectedAccountState` is only checked when a survey reads the account, so not with `aside`, with `exec` in its default mode, or when every document says `always`.
+* `nightly --review-on` defaults to `always`. A review that takes an answer back, or does not stand behind the run, turns a pass into `manual_review` and exits 1.
+* the report of `benchmark` has other fields, and its scores cannot be compared with earlier ones.
+* `judge` needs a spec document (`spec-doc --page=<page>`), and no longer falls back to a rule-based plan. `QA_JUDGE_MAX_TURNS` is now the budget of one session.
+
+### Features
+
+* doubt every pass in a second AI session before it counts ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* examine a model with the prompts of a real run, on recorded screens ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* find out which account is signed in, and judge the promise of each test that fits it ([#57](https://github.com/lodado/playwright-spec-for-AI-Agent/issues/57)) ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* judge each test in its own AI session, with Claude or Codex, against a saved spec document ([#56](https://github.com/lodado/playwright-spec-for-AI-Agent/issues/56)) ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+* say in every report which account a verdict is about, and what nobody judged ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+
+
+### Bug Fixes
+
+* clean up the stage, the browser and the raw trace after Ctrl+C or SIGTERM ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+* judge a build again when its last nightly run failed or reached no verdict ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+* keep a pass for one account from closing the issue of another ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* keep login codes of an off-site redirect out of the judgment ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+* leave no tab that a test opened behind in an attached browser ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* let a public page pass, and give state detection the runner's browser ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+* quote every name that the judge made up, in the handoff document and in issues ([963a69f](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/963a69f1e583407a339811ec766d6b6944786456))
+* refuse an attached browser that has tabs of other sites open ([220aaca](https://github.com/lodado/playwright-spec-for-AI-Agent/commit/220aaca24bdad7340c68773e5f912c353539c0a2))
+
 ## [8.0.0](https://github.com/lodado/playwright-spec-for-AI-Agent/compare/v7.7.0...v8.0.0) (2026-10-08)
 
 ### ⚠ BREAKING CHANGES
