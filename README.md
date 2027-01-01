@@ -247,8 +247,8 @@ For example, after configuring your page, signing in to Claude Code, and prepari
 the site's login session:
 
 ```bash
-npm install -g agent-browser   # the browser command Claude and Codex drive
-export QA_AI_ADAPTER=claude    # or codex, on macOS
+npm install -g agent-browser@latest   # the browser command Claude and Codex drive, 0.44.0 or newer
+export QA_AI_ADAPTER=claude           # or codex, on macOS
 
 npx playwright-spec-for-ai-agent doctor --page=dashboard
 npx playwright-spec-for-ai-agent spec-doc --page=dashboard   # review and commit the documents

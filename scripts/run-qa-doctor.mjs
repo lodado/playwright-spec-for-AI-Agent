@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT_ENVIRONMENT, runMain } from "./errors.mjs";
-import { AGENT_BROWSER_HINT } from "./agent-workspace.mjs";
+import { AGENT_BROWSER_HINT, agentBrowserProblem } from "./agent-workspace.mjs";
 import { describeAdapter, resolveAdapterName, prepareAdapter } from "./ai-agent-adapter.mjs";
 import { claudeCli, resolveClaudeModel } from "./claude-runner.mjs";
 import { CODEX_SANDBOX_PROBLEMS, codexCli, probeCodexSandbox, resolveCodexModel } from "./codex-runner.mjs";
@@ -164,6 +164,15 @@ function installedCheck(name, command, hint) {
   return located ? check(name, "pass", located) : check(name, "fail", `${command} not found on PATH`, hint);
 }
 
+function agentBrowserCheck() {
+  const installed = installedCheck("agent-browser", "agent-browser", AGENT_BROWSER_HINT);
+  if (installed.status !== "pass") return installed;
+  // A judge run makes the same check and refuses the same versions.
+  const { stdout } = spawnSync(installed.detail, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  const problem = agentBrowserProblem(stdout ?? "");
+  return problem ? check("agent-browser", "fail", problem.message, problem.hint) : installed;
+}
+
 function loginCheck(cli) {
   const key = cli.secretEnv.find(name => process.env[name]?.trim());
   if (key) return check("adapter login", "pass", `${key} is set`);
@@ -185,7 +194,7 @@ async function codexSandboxCheck() {
 async function cliAgentChecks(cli) {
   const installed = [
     installedCheck("adapter binary", cli.command, cli.installHint),
-    installedCheck("agent-browser", "agent-browser", AGENT_BROWSER_HINT),
+    agentBrowserCheck(),
   ];
   const [agent, browser] = installed.map(({ status }) => status === "pass");
   return [

@@ -45,12 +45,15 @@ Use a CLI you are already signed in to. This is the shortest setup. `codex` can
 judge on macOS only; on Linux, most CI runners included, use `claude`.
 
 **Prerequisite:** an authenticated `claude` or `codex` CLI, and
-[`agent-browser`](https://github.com/vercel-labs/agent-browser), the command the
-agent works in the runner's browser with:
+[`agent-browser`](https://github.com/vercel-labs/agent-browser) 0.44.0 or newer, the
+command the agent works in the runner's browser with:
 
 ```bash
-npm install -g agent-browser
+npm install -g agent-browser@latest
 ```
+
+Older versions are refused. They can report a press as done that never reached the
+control, and then a button that works looks broken.
 
 **Configure:**
 
@@ -219,10 +222,12 @@ Prefer the built-in [`codex` adapter](#claude-and-codex): this wrapper leaves
 Codex's network open and its reads unlimited, and a run that times out can leave
 an `agent-browser` process behind. It stays for setups that already use it.
 
-**Prerequisite:** authenticated `codex` and
-[`agent-browser`](https://github.com/vercel-labs/agent-browser) CLIs on `PATH`.
-Instead of an MCP server, Codex drives the runner's browser with shell
-commands: `agent-browser connect <cdp-url>`, `snapshot -i`, `click @e3`.
+**Prerequisite:** an authenticated `codex` CLI and
+[`agent-browser`](https://github.com/vercel-labs/agent-browser) 0.44.0 or newer on
+`PATH`. Nothing checks that version here, so check it yourself
+(`agent-browser --version`): an older one can report a press as done that never
+reached the control. Instead of an MCP server, Codex drives the runner's browser with
+shell commands: `agent-browser connect <cdp-url>`, `snapshot -i`, `click @e3`.
 
 **Configure:**
 

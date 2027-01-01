@@ -19,7 +19,8 @@ When you finish you will have:
 - A repository with Playwright specs in `*.spec.ts` files.
 - A staging deploy of that app, reachable from your machine.
 - For part 2 only: an agent backend. This tutorial uses Claude Code; you need the
-  `claude` CLI, signed in, and `npm install -g agent-browser`. On macOS, Codex works the
+  `claude` CLI, signed in, and `agent-browser` 0.44.0 or newer
+  (`npm install -g agent-browser@latest`). On macOS, Codex works the
   same way with `QA_AI_ADAPTER=codex`. The default is `hermes-agent`; see
   [reference/adapters.md](./reference/adapters.md) for all of them.
 

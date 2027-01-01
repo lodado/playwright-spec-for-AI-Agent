@@ -48,6 +48,31 @@ const PAGE_ACTIONS = [
 export const AGENT_BROWSER_HINT =
   "Install it with `npm install -g agent-browser`. The claude and codex adapters use it to work in the runner's browser.";
 
+/**
+ * The first version that scrolls to a control before it presses it, wherever the
+ * control is, and says so when a press cannot reach it. Older ones press a point
+ * below the window's edge and report success, and a judge then takes a working
+ * button for a broken one.
+ */
+const OLDEST_AGENT_BROWSER = "0.44.0";
+
+/**
+ * Why this agent-browser is refused, or null when it is good enough.
+ *
+ * @param {string} printed what its `--version` prints
+ * @returns {{ message: string, hint: string } | null}
+ */
+export function agentBrowserProblem(printed) {
+  const version = printed.match(/\d+\.\d+\.\d+/)?.[0];
+  if (version && version.localeCompare(OLDEST_AGENT_BROWSER, "en", { numeric: true }) >= 0) return null;
+  return {
+    message: version
+      ? `agent-browser ${version} is too old: it can report a press as done that never reached the control.`
+      : "agent-browser does not say its version, so nobody can tell whether its presses reach the control.",
+    hint: `Update it to ${OLDEST_AGENT_BROWSER} or newer: \`npm install -g agent-browser@latest\`, or \`brew upgrade agent-browser\`.`,
+  };
+}
+
 const ATTACH_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 1_000;
 
@@ -150,6 +175,13 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
      * browser and no other. `run` starts a process and resolves to its result.
      */
     async attachBrowser(cdpUrl, run) {
+      const installed = await run("agent-browser", ["--version"], { timeoutMs: ATTACH_TIMEOUT_MS });
+      if (installed.error?.code === "ENOENT") {
+        throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT });
+      }
+      const problem = agentBrowserProblem(installed.stdout);
+      if (problem) throw new EnvironmentError(problem.message, { hint: problem.hint });
+
       allowActions(["launch", ...PAGE_ACTIONS]);
       const { status, error, stderr, stdout } = await run("agent-browser", ["get", "url"], {
         // By environment, not argv: a remote browser's address holds a key.
@@ -157,9 +189,6 @@ export function openAgentWorkspace({ idleTimeoutMs }) {
         timeoutMs: ATTACH_TIMEOUT_MS,
       });
       allowActions(PAGE_ACTIONS);
-      if (error?.code === "ENOENT") {
-        throw new EnvironmentError("agent-browser command not found.", { hint: AGENT_BROWSER_HINT });
-      }
       if (error || status !== 0) {
         const reason = redactSensitiveText(error?.message ?? (stderr || stdout).trim(), [cdpUrl]);
         throw new EnvironmentError(`agent-browser could not attach to the runner's browser: ${reason}`);

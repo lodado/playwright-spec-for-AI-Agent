@@ -141,6 +141,8 @@ describe.each(CLIS)("the %s adapter as the agent of any stage", (cli) => {
     const named = fake.call(cli).stdin.match(/^Commands: (.*)$/m)![1].split(" | ").map(command => command.replace(/ \(.*\)$/, ""));
     expect(named.filter(command => refusalOf(command.split(" ")))).toEqual([]);
     expect(named).toContain("get attr @eN href");
+    // agent-browser refuses to press what a fixed bar covers, and suggests to use the bar instead.
+    expect(named).toContain("scrollintoview @eN");
   });
 
   it.each([
@@ -362,6 +364,27 @@ describe("a CLI run as something that leaves nothing behind", () => {
     });
 
     expect(fake.wasCalled("claude")).toBe(false);
+  });
+
+  it.each([
+    ["the last one that misses a control on the window's edge", "agent-browser 0.43.0", "agent-browser 0.43.0 is too old"],
+    ["one that does not say its version", "hello", "does not say its version"],
+  ])("to be an update hint, and no model call, with %s", async (_case, agentBrowserVersion, message) => {
+    use("claude", { agentBrowserVersion });
+
+    await expect(runAgentAsync("q", null, BROWSE)).rejects.toMatchObject({
+      exitCode: 3, message: expect.stringContaining(message), hint: expect.stringContaining("npm install -g agent-browser@latest"),
+    });
+
+    expect(fake.wasCalled("claude")).toBe(false);
+    expect(fake.leftovers()).toEqual({ started: 0, folders: [], processes: [] });
+  });
+
+  // Compared as text, 0.100.0 comes before 0.44.0.
+  it.each(["agent-browser 0.44.0", "agent-browser 0.100.0", "agent-browser 1.0.0"])("to be a run with %s", async (agentBrowserVersion) => {
+    use("claude", { agentBrowserVersion });
+
+    expect(await runAgentAsync("q", null, BROWSE)).toMatchObject({ status: "pass" });
   });
 
   it("to be a clear error, and nothing left, when the temp folder's path is too long for a socket", async () => {

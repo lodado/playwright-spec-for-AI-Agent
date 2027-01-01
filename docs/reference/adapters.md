@@ -94,9 +94,10 @@ Run a CLI you are already signed in to: Claude Code (`claude -p`) or Codex
 | `QA_CODEX_MODEL`      | Codex's own default          | Passed as `-m`.                                                    |
 | `QA_AGENT_TIMEOUT_MS` | `600000`                     | Wall-clock bound on one AI session.                                |
 
-Both need `agent-browser` on `PATH` for the `judge` stage. The agent works only
-in the runner's browser, so `--credentials-in-prompt` is refused, and a page
-that needs a login needs the `login` command first.
+Both need `agent-browser` 0.44.0 or newer on `PATH` for the `judge` stage. An older
+one can report a press as done that never reached the control, so the run refuses it.
+The agent works only in the runner's browser, so `--credentials-in-prompt` is refused,
+and a page that needs a login needs the `login` command first.
 
 A staging page can contain text that tries to give the agent orders. What a
 session can reach is therefore fixed before it starts:
@@ -377,6 +378,8 @@ raise.
 | `QA_AI_ADAPTER=exec needs QA_AGENT_CMD (the agent CLI to run).`  | 3    | `exec` selected with no command.                            |
 | `The claude adapter works only in the runner's browser, and this run has none.` | 3 | `--credentials-in-prompt` was given, or the login profile is missing. The same for `codex`. |
 | `agent-browser command not found.`                              | 3    | `claude` or `codex` in the `judge` stage without `agent-browser`. |
+| `agent-browser <version> is too old: …`                         | 3    | It is older than 0.44.0. Update it with `npm install -g agent-browser@latest`. |
+| `agent-browser does not say its version, …`                     | 3    | `agent-browser --version` printed no version number.        |
 | `The temp folder's path is too long for a socket: …`            | 3    | Set `TMPDIR` to a folder with a shorter path.                |
 | `<Adapter> command not found: <command>.`                       | 3    | The CLI is not installed.                                   |
 | `<Adapter> failed (exit <n>): …`                                | 3    | The CLI gave up; its own last lines follow. A used-up subscription says so there (`You've hit your usage limit`). Each test takes a session, and so do reading the account and the review. |

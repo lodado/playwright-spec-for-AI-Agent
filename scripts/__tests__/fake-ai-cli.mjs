@@ -99,11 +99,11 @@ process.stdin.on("data", chunk => { stdin += chunk; }).on("end", () => {
 }
 
 /** Like the real one, it leaves a daemon outside its caller's process group. */
-function agentBrowserSource({ dir, attaches }) {
+function agentBrowserSource({ dir, attaches, version }) {
   return `#!${process.execPath}
 const { spawn } = require("node:child_process");
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
-if (process.argv[2] === "--version") process.exit(0);
+if (process.argv[2] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
 const record =JSON.stringify({
   args: process.argv.slice(2), cdp: process.env.AGENT_BROWSER_CDP,
   policy: JSON.parse(readFileSync(process.env.AGENT_BROWSER_ACTION_POLICY, "utf8")),
@@ -127,12 +127,15 @@ function isAlive(pid) {
 }
 
 /**
- * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null }} [endings]
- *   how each program ends; null leaves it uninstalled
+ * @param {{ claude?: string | null, codex?: string | null, agentBrowser?: "attaches" | "refuses" | null, agentBrowserVersion?: string }} [endings]
+ *   how each program ends, where null leaves it uninstalled, and what `agent-browser --version` prints
  * @param {number | Array<"home" | "network" | "sockets">} [sandbox] how `codex sandbox` exits, where 10
  *   says that the sandbox holds, or what it closes for a command that it really runs
  */
-export function installFakeClis({ claude = "answer", codex = "answer", agentBrowser = "attaches" } = {}, sandbox = 10) {
+export function installFakeClis(
+  { claude = "answer", codex = "answer", agentBrowser = "attaches", agentBrowserVersion = "agent-browser 0.44.0" } = {},
+  sandbox = 10
+) {
   // Short names: a socket's whole path has to fit into about 100 bytes.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cli-")));
   const bin = join(dir, "bin");
@@ -145,7 +148,9 @@ export function installFakeClis({ claude = "answer", codex = "answer", agentBrow
   for (const [name, ending] of Object.entries({ claude, codex })) {
     if (ending) install(name, cliSource({ name, dir, ending, sandbox }));
   }
-  if (agentBrowser) install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches" }));
+  if (agentBrowser) {
+    install("agent-browser", agentBrowserSource({ dir, attaches: agentBrowser === "attaches", version: agentBrowserVersion }));
+  }
 
   return {
     /** The environment that makes a run find these programs, and only these. */
