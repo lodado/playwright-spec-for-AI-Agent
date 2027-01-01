@@ -153,6 +153,15 @@ describe("owned remote session lifecycle", () => {
     expect(`${error.stack} ${error.hint} ${error.cause}`).not.toContain("TOPSECRET");
     expect(api.releaseSession).toHaveBeenCalledTimes(1);
   });
+  it("does not blame the login when the browser goes away while it signs in", async () => {
+    const api = client();
+    const connect = async ({ signIn }: Opening) => { await signIn({ browser: () => ({ isConnected: () => false }) }); return connection(); };
+    const signIn = async () => { throw Error("Target page, context or browser has been closed"); };
+    await expect(launchBrowserbaseSession({ root: root(), ...identity, client: api, connect, signIn })).rejects.toMatchObject({
+      exitCode: 3, message: "Browserbase session could not be created or attached.", hint: expect.stringContaining("remote session availability"),
+    });
+    expect(api.releaseSession).toHaveBeenCalledTimes(1);
+  });
   it("releases and unlocks even if evidence capture fails", async () => {
     const r = root(), api = client(), attached = connection();
     attached.close.mockRejectedValueOnce(Error("TOPSECRET"));
