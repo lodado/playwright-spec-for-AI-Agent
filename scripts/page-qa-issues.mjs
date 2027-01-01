@@ -144,17 +144,22 @@ function readCheckTokens(issue) {
   return list === undefined ? null : list.trim().split(/\s+/);
 }
 
+/** What a heading can hold of a name: its first line. */
+function headingOf(item) {
+  return String(item).trim().split(/[\r\n]/)[0].trim();
+}
+
 /**
  * What an issue says about a test: the text under each heading that has its
  * title. A report taken along from before is the one about the failure. The
  * check beside it only shows that a later run could not settle the test.
  */
 function readReports(issue, item) {
-  const [title] = String(item).trim().split("\n");
+  const title = headingOf(item);
   const reports = String(issue.body ?? "").replace(/\r\n/g, "\n").split(/^(?=## )/m).flatMap(section => {
     const [heading, ...text] = section.split("\n");
     const [, kind, reported] = /^## (Check \d+|Earlier report) — (.*)$/.exec(heading) ?? [];
-    return reported?.trim() === title.trim() ? [{ kind, text: text.join("\n").trim() }] : [];
+    return reported?.trim() === title ? [{ kind, text: text.join("\n").trim() }] : [];
   });
   const earlier = reports.filter(({ kind }) => kind === "Earlier report");
   return (earlier.length ? earlier : reports).map(({ text }) => text);
@@ -253,7 +258,7 @@ export function issueTitle(page, status, checks) {
 function issueContent({ handoff, footer }, carried, earlierReports = []) {
   return [
     handoff,
-    ...earlierReports.flatMap(({ item, text }) => ["", `## Earlier report — ${item}`, "", text]),
+    ...earlierReports.flatMap(({ heading, text }) => ["", `## Earlier report — ${heading}`, "", text]),
     ...(carried.length
       ? ["", "## Reported earlier, not settled by this run", "", ...quote(carried.map(test => `- ${describeUnsettled(test)}`).join("\n"))]
       : []),
@@ -284,8 +289,9 @@ function composeIssue(plan, existing = null) {
     : [];
   const keys = [...found, ...carried.map(({ key }) => key)];
   const fingerprint = checksFingerprint([...plan.checks, ...carried.map(({ item }) => ({ item, result: "not settled" }))]);
-  const earlierReports = [...new Set(carried.map(({ item }) => item))]
-    .flatMap(item => readReports(existing, item).map(text => ({ item, text })));
+  // The judge can have made up the rest of a name, and only the heading stood in the issue before.
+  const earlierReports = [...new Set(carried.map(({ item }) => headingOf(item)))]
+    .flatMap(heading => readReports(existing, heading).map(text => ({ heading, text })));
   const content = issueContent(plan, carried);
   const [full, short] = [issueContent(plan, carried, earlierReports), content]
     .map(text => buildIssueBody(plan.page, text, fingerprint, keys));
